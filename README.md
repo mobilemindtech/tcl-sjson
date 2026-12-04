@@ -1,14 +1,148 @@
-# TCL Simple JSON
+# sjson — Simple JSON for Tcl
 
-### Doc
+`sjson` converts Tcl values (dicts, lists and scalars) to JSON and back.
 
+Tcl values are strings, so a converter can't always tell whether `"1"` should
+be the number `1` or the string `"1"`. `sjson` handles this in two ways:
 
-* `encode dict {dict args}` - Encode dict or value. Use `-tpl` to set template
-* `encode list {list args}` - Encode list. Use `-tpl` to set template
-* `encode value {value args}` - Encode value. Use `-type` to set type
-* `decode {string}` - Decode dict or list
+- **Templates** give the type of each field (`-tpl {id int name str}`).
+- Without a template, the type is **inferred** by fixed, predictable rules.
 
-### Encode dict
+Encoding uses `json::write` and decoding uses `json::json2dict`, both from
+[tcllib](https://core.tcl-lang.org/tcllib).
+
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [API](#api)
+- [Types](#types)
+- [Templates](#templates)
+- [Inference rules](#inference-rules)
+- [Indentation](#indentation)
+- [Decoding](#decoding)
+- [Errors](#errors)
+- [Tests](#tests)
+
+## Requirements
+
+- Tcl 8.6 or 9.0
+- tcllib (`json` and `json::write`)
+
+## Installation
+
+With make, into the Tcl library directory of `tclsh` (`[info library]`):
+
+```sh
+make check-deps         # check the required packages
+make test               # run the tests
+sudo make install       # install into $(LIBDIR)/sjson
+make install LIBDIR=~/.local/lib/tcl   # or into another directory on auto_path
+make uninstall
+```
+
+`TCLSH` selects the Tcl shell (`make install TCLSH=tclsh8.6`), and `DESTDIR`
+sets a staging root for packaging.
+
+Or copy the repository directory (`sjson.tcl` and `pkgIndex.tcl`) into a
+directory on `auto_path`, or extend `auto_path` yourself:
+
+```tcl
+lappend auto_path /path/to/sjson
+package require sjson
+```
+
+## Quick start
+
+```tcl
+package require sjson
+
+set user {id 1 name {Ana Souza} zip 01234 active true}
+
+::sjson::encode dict $user -tpl {id int name str zip str active bool}
+```
+
+```json
+{
+    "id"     : 1,
+    "name"   : "Ana Souza",
+    "zip"    : "01234",
+    "active" : true
+}
+```
+
+```tcl
+::sjson::decode {{"id": 1, "tags": ["a", "b"]}}
+# => id 1 tags {a b}
+```
+
+## API
+
+All commands live in the `::sjson` namespace. `encode`, `encode-dict`,
+`encode-list`, `encode-value` and `decode` are exported, so you can import
+them with `namespace import ::sjson::*`.
+
+| Command | Description |
+|---|---|
+| `encode dict value ?options?` | Encode a dict as a JSON object |
+| `encode list value ?options?` | Encode a list as a JSON array |
+| `encode value value ?options?` | Encode a single value |
+| `encode-dict value ?options?` | Same as `encode dict` |
+| `encode-list value ?options?` | Same as `encode list` |
+| `encode-value value ?options?` | Same as `encode value` |
+| `decode json` | Decode JSON text into Tcl values |
+| `json2dict json` | Same as `decode` |
+| `tcl2json value ?-type t? ?-tpl t?` | Low-level encoder used by all the commands above |
+
+Options:
+
+| Option | Description |
+|---|---|
+| `-tpl template` | Template. For `dict`, the type of each key. For `list`, the type of the elements. |
+| `-type type` | Type of the value (see [Types](#types)). Mostly useful with `encode value`. |
+| `-indent bool` | Pretty-printed (`true`) or compact (`false`) output. See [Indentation](#indentation). |
+
+Options must come in pairs. An unknown option is an error.
+
+## Types
+
+| Type | Aliases | JSON output | Empty string |
+|---|---|---|---|
+| `str` | `string`, `booleanString` | string | `""` |
+| `int` | `integer`, `long` | integer; leading zeros are dropped (`010` → `10`, never octal) | `null` |
+| `double` | `float`, `number`, `numeric` | number; `Inf` and `NaN` are errors | `null` |
+| `bool` | `boolean` | `true`/`false`; accepts any Tcl boolean (`1`, `yes`, `on`, ...) | `null` |
+| `null` | | always `null` | `null` |
+| `json` | `raw` | the value unchanged, because it is already JSON | |
+| `dict` | | object (see [Templates](#templates)) | `{}` |
+| `list` | | array (see [Templates](#templates)) | `[]` |
+| `auto` | none, or `""` | inferred (see [Inference rules](#inference-rules)) | `""` |
+
+```tcl
+::sjson::encode value 10                    ;# 10
+::sjson::encode value 10 -type str          ;# "10"
+::sjson::encode value 010 -type int         ;# 10
+::sjson::encode value {} -type int          ;# null
+::sjson::encode value 1.50 -type double     ;# 1.50
+::sjson::encode value yes -type bool        ;# true
+::sjson::encode value yes                   ;# "yes"
+::sjson::encode value {{"a":1}} -type json  ;# {"a":1}
+```
+
+## Templates
+
+A template entry is one of:
+
+- a **type name**, such as `int` or `str`;
+- `{dict template}`: a nested object with its own template;
+- `{list element-type}`: an array whose elements all have that type, which can
+  itself be a type name, a `dict` or a `list`;
+- a **dict template** `{key type key type ...}`, which is shorthand for
+  `{dict {key type ...}}`.
+
+Keys that are missing from the template are inferred. Template keys that are
+missing from the value are ignored.
+
+### Dict
 
 ```tcl
 set data {
@@ -16,97 +150,159 @@ set data {
     name {Ricardo Bocchi}
     age 37
     enabled true
-    group {
-        id 1
-        description {Developer}
-    }
+    group {id 1 description Developer}
     friends {
-        {id 1 name jonh}
+        {id 1 name john}
         {id 2 name jully}
-        {id 3 name fred}
     }
 }
 
 set tpl {
-    id int
-    name str
-    age str
+    id      int
+    name    str
+    age     str
     enabled bool
-    group {
-        dict {id int description str}
-    }
-    friends {
-        list {id int name str}
-    }
+    group   {dict {id int description str}}
+    friends {list {id int name str}}
 }
 
 ::sjson::encode dict $data -tpl $tpl
 ```
-### Encode list
+
+```json
+{
+    "id"      : 1,
+    "name"    : "Ricardo Bocchi",
+    "age"     : "37",
+    "enabled" : true,
+    "group"   : {
+        "id"          : 1,
+        "description" : "Developer"
+    },
+    "friends" : [{
+        "id"   : 1,
+        "name" : "john"
+    },{
+        "id"   : 2,
+        "name" : "jully"
+    }]
+}
+```
+
+Without a template, nested dicts and lists are **not** detected: a Tcl value
+like `{x y}` could be a string, a list or a dict. To encode nested data, give
+a template:
 
 ```tcl
-set data {
-    {
-        id 1
-        name {Ricardo Bocchi}
-        age 37
-        enabled true
-        group {
-            id 1
-            description {Developer}
-        }
-        friends {
-            {id 1 name jonh}
-            {id 2 name jully}
-            {id 3 name fred}
-        }
-    }
-    {
-        id 2
-        name {Jones Manoel}
-        age 26
-        enabled true
-        group {
-            id 1
-            description {Developer}
-        }
-        friends {
-            {id 1 name jonh}
-            {id 2 name jully}
-            {id 3 name fred}
-        }
-    }
+::sjson::encode dict {a 1 b {x y}}                     ;# {"a": 1, "b": "x y"}
+::sjson::encode dict {a 1 b {x y}} -tpl {b {list str}} ;# {"a": 1, "b": ["x","y"]}
+```
+
+### List
+
+For lists, `-tpl` is the type of every element:
+
+```tcl
+::sjson::encode list {1 2 3}                      ;# [1,2,3]
+::sjson::encode list {1 2 3} -tpl str             ;# ["1","2","3"]
+::sjson::encode list {{1 2} {3}} -tpl {list int}  ;# [[1,2],[3]]
+```
+
+A list of records takes a dict template:
+
+```tcl
+set users {
+    {id 1 name ana admin 1}
+    {id 2 name bob admin 0}
 }
+::sjson::encode list $users -tpl {id int name str admin bool} -indent false
+# [{"id":1,"name":"ana","admin":true},{"id":2,"name":"bob","admin":false}]
+```
 
-set tpl {
-    id int
-    name str
-    age str
-    enabled bool
-    group {
-        dict {id int description str}
-    }
-    friends {
-        list {id int name str}
-    }        
+## Inference rules
+
+Without a type, or with `auto`, a value is encoded as follows:
+
+| Value | JSON |
+|---|---|
+| `null` | `null` |
+| `true`, `false` | `true`, `false` |
+| `[]` | `[]` |
+| a valid JSON number (`1`, `-2`, `1.5`, `1e10`) | the number |
+| anything else | a string |
+
+The rules only look at the text of the value, so the result doesn't depend on
+how the value was created.
+
+Strings that look like numbers but aren't valid JSON numbers stay strings:
+`01234`, `0x10`, ` 1`, `1.`, `Inf`, `NaN`.
+
+Other Tcl booleans (`yes`, `no`, `on`, `off`) stay strings, and `0` and `1`
+are numbers. To get `true`/`false` from them, use `-type bool`, or `bool` in a
+template.
+
+## Indentation
+
+The output follows tcllib's `json::write indented` setting, which is `true` by
+default. `-indent` overrides it for a single call:
+
+```tcl
+::sjson::encode dict {a 1 b 2} -indent false   ;# {"a":1,"b":2}
+```
+
+To change it globally:
+
+```tcl
+json::write indented false
+json::write aligned false
+```
+
+## Decoding
+
+`decode` (and `json2dict`) turns JSON objects into dicts and arrays into lists.
+`null`, `true` and `false` become the strings `null`, `true` and `false`.
+
+```tcl
+::sjson::decode {{"a": [1, 2], "b": null, "c": {"d": true}}}
+# => a {1 2} b null c {d true}
+
+::sjson::decode {[{"x": 1}, {"y": 2}]}
+# => {x 1} {y 2}
+```
+
+If you decode JSON and encode the result with a matching template, you get
+the same JSON back, apart from whitespace.
+
+## Errors
+
+Errors carry an `-errorcode` that starts with `SJSON`:
+
+| Error code | When |
+|---|---|
+| `SJSON ARGS` | unknown `encode` subcommand, unknown option, or an option without a value |
+| `SJSON TYPE` | unknown type, or an invalid template |
+| `SJSON VALUE` | the value doesn't fit the type: `abc` as `int`, an odd-length list as `dict`, `Inf` as `double` |
+
+```tcl
+try {
+    ::sjson::encode value abc -type int
+} trap {SJSON VALUE} msg {
+    puts $msg   ;# expected an integer, got "abc"
 }
-
-::sjson::encode list $data -tpl $tpl
 ```
 
-### Encode value
+Errors from `decode` come from tcllib's `json` package.
 
-````tcl
-::sjson::encode value 1 == 1
-::sjson::encode value "1" -type string == {"1"}
-::sjson::encode value str == {"str"}
-::sjson::encode value true == true
-::sjson::encode value "true" -type string == {"true"}
+## Tests
+
+```sh
+tclsh tests/all.tcl
 ```
 
-### Decode
+The runner works from any directory and exits with status 1 when a test
+fails. It passes tcltest options through, for example
+`tclsh tests/all.tcl -match 'json_encode_*' -verbose bpe`.
 
-```
-::sjson::decode {{"x": 1}} == {x 1}
-::sjson::decode {[{"x": 1},{"y": 2}]} == [list {x 1} {y 2}]
-```
+## License
+
+See [LICENSE](LICENSE).

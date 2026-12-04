@@ -2,7 +2,7 @@ package require tcltest
 
 namespace import ::tcltest::*
 
-source ../sjson.tcl
+source [file join [file dirname [file dirname [file normalize [info script]]]] sjson.tcl]
 
 namespace import ::sjson::*
 
@@ -158,7 +158,7 @@ test json_encode_value_string {} -body {
     encode value str
 } -result {"str"}
 
-test json_encode_value_string {} -body {
+test json_encode_value_string_type {} -body {
     encode value "1" -type string
 } -result {"1"}
 
@@ -183,5 +183,130 @@ test json_decode_list {} -body {
     decode {[{"id": 1, "name": "ricardo"},{"id": 2, "name": "jonh"}]}
 
 } -result [list {id 1 name ricardo} {id 2 name jonh}]
+
+
+# ------------------------------------------------- deterministic inference
+
+proc compact {script} {
+    json::write indented 0
+    try { uplevel 1 $script } finally { json::write indented 1 }
+}
+
+test infer_does_not_depend_on_representation {literal and computed values give the same JSON} -body {
+    set computed [expr {1 + 1}]
+    compact { list [encode value 2] [encode value $computed] [encode value [string trim " 2 "]] }
+} -result {2 2 2}
+
+test infer_rules {} -body {
+    compact {
+        lmap v {1 -2 3.5 1e3 0 true false null {[]} 01234 0x1F yes no Inf NaN { 1} {} abc} {
+            encode value $v
+        }
+    }
+} -result {1 -2 3.5 1e3 0 true false null {[]} {"01234"} {"0x1F"} {"yes"} {"no"} {"Inf"} {"NaN"} {" 1"} {""} {"abc"}}
+
+test infer_dict_without_template {nested values are strings without a template} -body {
+    compact { encode dict {a 1 b {c 2} c true d {}} }
+} -result {{"a":1,"b":"c 2","c":true,"d":""}}
+
+test infer_list_without_template {} -body {
+    compact { encode list {1 a true {x y}} }
+} -result {[1,"a",true,"x y"]}
+
+# ---------------------------------------------------------------- types
+
+test type_int {} -body {
+    compact { lmap v {1 007 -05 0 0x10 {}} { encode value $v -type int } }
+} -result {1 7 -5 0 16 null}
+
+test type_int_invalid {} -body {
+    list [catch {encode value abc -type int} msg] $msg $::errorCode
+} -result {1 {expected an integer, got "abc"} {SJSON VALUE}}
+
+test type_number {} -body {
+    compact { lmap v {1.5 2 08 1e2 {}} { encode value $v -type double } }
+} -result {1.5 2 8 1e2 null}
+
+test type_number_not_finite {} -body {
+    list [catch {encode value Inf -type number}] [catch {encode value NaN -type number}]
+} -result {1 1}
+
+test type_bool {} -body {
+    lmap v {1 0 true false yes no on off {}} { encode value $v -type bool }
+} -result {true false true false true false true false null}
+
+test type_bool_invalid {} -body {
+    catch {encode value maybe -type bool}
+} -result 1
+
+test type_string_null_json {} -body {
+    compact {
+        list [encode value 10 -type str] [encode value x -type null] \
+            [encode value {{"a":1}} -type json] [encode value true -type booleanString]
+    }
+} -result {{"10"} null {{"a":1}} {"true"}}
+
+test type_unknown {} -body {
+    list [catch {encode value 1 -type nope} msg] $msg
+} -result {1 {unknown type "nope"}}
+
+# ------------------------------------------------------------- templates
+
+test tpl_list_of_scalars {} -body {
+    compact { list [encode list {1 2 3} -tpl str] [encode list {1 2} -tpl int] }
+} -result {{["1","2","3"]} {[1,2]}}
+
+test tpl_list_of_lists {} -body {
+    compact { encode list {{1 2} {3 4}} -tpl {list int} }
+} -result {[[1,2],[3,4]]}
+
+test tpl_dict_nested_shorthand {a dict template without the dict keyword} -body {
+    compact { encode dict {user {id 7 tags {a b}}} -tpl {user {id str tags {list str}}} }
+} -result {{"user":{"id":"7","tags":["a","b"]}}}
+
+test tpl_dict_partial {keys without template are inferred} -body {
+    compact { encode dict {id 1 code 0012 n 3} -tpl {code str} }
+} -result {{"id":1,"code":"0012","n":3}}
+
+test tpl_empty_values_are_null {} -body {
+    compact { encode dict {id {} ok {} name {}} -tpl {id int ok bool name str} }
+} -result {{"id":null,"ok":null,"name":""}}
+
+test tpl_invalid_dict_value {} -body {
+    list [catch {encode dict {a 1 b}} msg] $msg
+} -result {1 {expected a dict, got "a 1 b"}}
+
+# ---------------------------------------------------------------- options
+
+test option_indent {} -body {
+    set before [json::write indented]
+    list [encode dict {a 1} -indent 0] [encode list {1 2} -indent false] [json::write indented] $before
+} -result {{{"a":1}} {[1,2]} 1 1}
+
+test option_unknown {} -body {
+    list [catch {encode dict {a 1} -nope 1} msg] $msg
+} -result {1 {unknown option "-nope", expected -type, -tpl or -indent}}
+
+test command_invalid {} -body {
+    catch {encode nope 1}
+} -result 1
+
+test encode_aliases {} -body {
+    compact { list [encode-dict {a 1}] [encode-list {1}] [encode-value x] }
+} -result {{{"a":1}} {[1]} {"x"}}
+
+test decode_values {} -body {
+    decode {{"a": null, "b": true, "c": [1, 2], "d": {"e": "f g"}}}
+} -result {a null b true c {1 2} d {e {f g}}}
+
+test decode_invalid {} -body {
+    catch {decode {{"a": }}}
+} -result 1
+
+test roundtrip {} -body {
+    set d {id 1 name {Ana Maria} tags {x y} active true}
+    set tpl {id int name str tags {list str} active bool}
+    expr {[decode [encode dict $d -tpl $tpl]] eq $d}
+} -result 1
 
 cleanupTests
