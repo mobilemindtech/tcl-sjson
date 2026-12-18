@@ -98,7 +98,7 @@ you can import them with `namespace import ::sjson::*`.
 | `encode-list value ?options?` | Same as `encode list` |
 | `encode-value value ?options?` | Same as `encode value` |
 | `encode-record value name ?-indent bool?` | Same as `encode record` |
-| `decode json ?-tpl template?` | Decode JSON text into Tcl values; with `-tpl`, [records](#records-tjit) |
+| `decode json ?-tpl template?` | Decode JSON text into Tcl values; with `-tpl`, [records](#records-tjit) and [vectors](#vectors-tjit) |
 | `json2dict json` | Same as `decode` without `-tpl` |
 | `deftype name template` | Define a [named type](#named-types) |
 | `tcl2json value ?-type t? ?-tpl t?` | Low-level encoder used by all the commands above |
@@ -145,10 +145,12 @@ Options must come in pairs. An unknown option is an error.
 
 A template entry is one of:
 
-- a **type name**, such as `int` or `str`;
+- a **type name**, such as `int` or `str`, the name of a
+  [named type](#named-types) or of a [record](#records-tjit);
 - `{dict template}`: a nested object with its own template;
 - `{list element-type}`: an array whose elements all have that type, which can
   itself be a type name, a `dict` or a `list`;
+- `{vec TYPE ?options?}`: a [vector](#vectors-tjit) of tjit;
 - a **dict template** `{key type key type ...}`, which is shorthand for
   `{dict {key type ...}}`.
 
@@ -300,9 +302,7 @@ converted and checked by tjit. A missing field takes its default; so does a
 `bool`, a record). A missing field without a default, a key the record
 does not have, or a value of the wrong type is an error (`SJSON VALUE`).
 
-A record defined again with other fields gives another template. The
-record tests run only with tjit: `make test TJIT_LIB=../tjit/lib` to test
-with a tjit that is not installed.
+A record defined again with other fields gives another template.
 
 ### Records with options
 
@@ -433,9 +433,12 @@ json::write aligned false
 ## Decoding
 
 `decode` (and `json2dict`) turns JSON objects into dicts and arrays into lists.
-With `-tpl`, the values the template gives a record are records (see
-[Records](#records-tjit)); the rest is as without it.
 `null`, `true` and `false` become the strings `null`, `true` and `false`.
+
+With `-tpl`, the values the template gives a record are records and those
+it gives a `vec` are vectors (see [Records](#records-tjit) and
+[Vectors](#vectors-tjit)); the rest is as without it. Scalar types in the
+template (`int`, `str`, ...) don't change the decoded values.
 
 ```tcl
 ::sjson::decode {{"a": [1, 2], "b": null, "c": {"d": true}}}
@@ -455,8 +458,8 @@ Errors carry an `-errorcode` that starts with `SJSON`:
 | Error code | When |
 |---|---|
 | `SJSON ARGS` | unknown `encode` subcommand, unknown option, or an option without a value |
-| `SJSON TYPE` | unknown type, or an invalid template |
-| `SJSON VALUE` | the value doesn't fit the type: `abc` as `int`, an odd-length list as `dict`, `Inf` as `double` |
+| `SJSON TYPE` | unknown type, invalid template or options (`deftype`, `vec`), or `vec` without tjit |
+| `SJSON VALUE` | the value doesn't fit the type: `abc` as `int`, an odd-length list as `dict`, `Inf` as `double`, a missing field of a record |
 
 ```tcl
 try {
@@ -466,7 +469,9 @@ try {
 }
 ```
 
-Errors from `decode` come from tcllib's `json` package.
+Errors in the JSON text come from tcllib's `json` package. With `-tpl`, a
+value that doesn't fit a record or a vector of the template is an
+`SJSON VALUE` error.
 
 ## Tests
 
@@ -475,9 +480,13 @@ tclsh tests/all.tcl
 ```
 
 The runner works from any directory and exits with status 1 when a test
-fails. CI runs the tests on Tcl 8.6, and on Tcl 9.0 and 9.1 with tjit
-(`.github/workflows/tests.yml`). It passes tcltest options through, for example
+fails. It passes tcltest options through, for example
 `tclsh tests/all.tcl -match 'json_encode_*' -verbose bpe`.
+
+The record and vector tests need tjit and are skipped without it;
+`make test TJIT_LIB=../tjit/lib` uses a tjit that is not installed. CI
+runs the tests on Tcl 8.6, and on Tcl 9 with tjit
+(`.github/workflows/tests.yml`).
 
 ## License
 
