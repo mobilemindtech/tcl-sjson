@@ -17,6 +17,7 @@ Encoding uses `json::write` and decoding uses `json::json2dict`, both from
 - [API](#api)
 - [Types](#types)
 - [Templates](#templates)
+- [Records (tjit)](#records-tjit)
 - [Inference rules](#inference-rules)
 - [Indentation](#indentation)
 - [Decoding](#decoding)
@@ -27,6 +28,8 @@ Encoding uses `json::write` and decoding uses `json::json2dict`, both from
 
 - Tcl 8.6 or 9.0
 - tcllib (`json` and `json::write`)
+- optional: [tjit](https://github.com/mobilemindtech/tjit) (Tcl 9), for
+  [records](#records-tjit)
 
 ## Installation
 
@@ -78,26 +81,28 @@ set user {id 1 name {Ana Souza} zip 01234 active true}
 ## API
 
 All commands live in the `::sjson` namespace. `encode`, `encode-dict`,
-`encode-list`, `encode-value` and `decode` are exported, so you can import
-them with `namespace import ::sjson::*`.
+`encode-list`, `encode-value`, `encode-record` and `decode` are exported, so
+you can import them with `namespace import ::sjson::*`.
 
 | Command | Description |
 |---|---|
 | `encode dict value ?options?` | Encode a dict as a JSON object |
 | `encode list value ?options?` | Encode a list as a JSON array |
 | `encode value value ?options?` | Encode a single value |
+| `encode record value name ?-indent bool?` | Encode a [record](#records-tjit) |
 | `encode-dict value ?options?` | Same as `encode dict` |
 | `encode-list value ?options?` | Same as `encode list` |
 | `encode-value value ?options?` | Same as `encode value` |
-| `decode json` | Decode JSON text into Tcl values |
-| `json2dict json` | Same as `decode` |
+| `encode-record value name ?-indent bool?` | Same as `encode record` |
+| `decode json ?-tpl template?` | Decode JSON text into Tcl values; with `-tpl`, [records](#records-tjit) |
+| `json2dict json` | Same as `decode` without `-tpl` |
 | `tcl2json value ?-type t? ?-tpl t?` | Low-level encoder used by all the commands above |
 
 Options:
 
 | Option | Description |
 |---|---|
-| `-tpl template` | Template. For `dict`, the type of each key. For `list`, the type of the elements. |
+| `-tpl template` | Template. For `dict`, the type of each key, or the name of a record. For `list`, the type of the elements. |
 | `-type type` | Type of the value (see [Types](#types)). Mostly useful with `encode value`. |
 | `-indent bool` | Pretty-printed (`true`) or compact (`false`) output. See [Indentation](#indentation). |
 
@@ -116,6 +121,7 @@ Options must come in pairs. An unknown option is an error.
 | `dict` | | object (see [Templates](#templates)) | `{}` |
 | `list` | | array (see [Templates](#templates)) | `[]` |
 | `auto` | none, or `""` | inferred (see [Inference rules](#inference-rules)) | `""` |
+| *record name* | | object with the record's fields (see [Records](#records-tjit)) | |
 
 ```tcl
 ::sjson::encode value 10                    ;# 10
@@ -219,6 +225,62 @@ set users {
 # [{"id":1,"name":"ana","admin":true},{"id":2,"name":"bob","admin":false}]
 ```
 
+## Records (tjit)
+
+A record of [tjit](https://github.com/mobilemindtech/tjit)
+(`::tjit::data::record`) already says the type of each field, so its name
+is a template: no other template is needed to encode or decode it.
+
+```tcl
+package require tjit
+package require sjson
+namespace import ::tjit::data::record
+
+record Point {x:double y:double}
+record Body  {name:string pos:Point {mass:double 1} {tags:list {}}}
+
+set b [Body new name earth pos {x 0 y 1.5} tags {rocky inner}]
+
+::sjson::encode record $b Body -indent false
+# {"name":"earth","pos":{"x":0,"y":1.5},"mass":1.0,"tags":["rocky","inner"]}
+
+::sjson::encode dict $b -tpl Body             ;# the same
+::sjson::encode list $bodies -tpl Body        ;# an array of records
+::sjson::encode dict $world -tpl {name str bodies {list Body}}
+
+set b [::sjson::decode $json -tpl Body]       ;# a record (Body is $b)
+set bs [::sjson::decode $json -tpl {list Body}]
+```
+
+A record name can be used wherever a type can. It is looked up as a command
+name is: in the namespace of the caller, then in the global one. Built-in
+type names (`int`, `list`, ...) always come first.
+
+The fields' types come from the record (`NAME schema`):
+
+| Field | JSON |
+|---|---|
+| `int`, `double`, `bool` | number, `true`/`false` |
+| `string` | string |
+| `list` | array, elements inferred |
+| `dict` | object, values inferred |
+| `obj` | inferred |
+| another record | object, by the same rules |
+
+**Encode**: the fields come out in the order they were declared. The value
+may be a record or a dict of exactly its fields: a missing field or a key
+the record does not have is an error (`SJSON VALUE`).
+
+**Decode**: the object becomes a record with `NAME new`, so the fields are
+converted and checked by tjit. A missing field takes its default; so does a
+`null` one, when its type can't hold the string `null` (`int`, `double`,
+`bool`, a record). A missing field without a default, a key the record
+does not have, or a value of the wrong type is an error (`SJSON VALUE`).
+
+A record defined again with other fields gives another template. The
+record tests run only with tjit: `make test TJIT_LIB=../tjit/lib` to test
+with a tjit that is not installed.
+
 ## Inference rules
 
 Without a type, or with `auto`, a value is encoded as follows:
@@ -260,6 +322,8 @@ json::write aligned false
 ## Decoding
 
 `decode` (and `json2dict`) turns JSON objects into dicts and arrays into lists.
+With `-tpl`, the values the template gives a record are records (see
+[Records](#records-tjit)); the rest is as without it.
 `null`, `true` and `false` become the strings `null`, `true` and `false`.
 
 ```tcl

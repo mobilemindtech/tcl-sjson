@@ -1,0 +1,142 @@
+# record.test -- records of tjit (::tjit::data::record) in templates. The
+# tests need tjit with `NAME schema`: on auto_path, or in the directory of
+# the environment variable TJIT_LIB (make test TJIT_LIB=../tjit/lib).
+package require tcltest
+
+namespace import ::tcltest::*
+
+source [file join [file dirname [file dirname [file normalize [info script]]]] sjson.tcl]
+
+if {[info exists env(TJIT_LIB)] && $env(TJIT_LIB) ne ""} {
+    # the packages on auto_path are known already (package require json):
+    # this index replaces the one of an installed tjit
+    set dir [file normalize $env(TJIT_LIB)]
+    source [file join $dir pkgIndex.tcl]
+    unset dir
+}
+testConstraint tjit [expr {
+    ![catch {package require tjit}] &&
+    ![catch {::tjit::data::record ::SchemaProbe {x:int}; ::SchemaProbe schema}]
+}]
+
+if {[testConstraint tjit]} {
+    namespace import ::tjit::data::record
+    record Point {x:double y:double}
+    record Item {id:int {name:string {}} {tags:list {}} {opts:dict {}} {on:bool no} {any:obj {}}}
+    record Shape {{label:string none} at:Point {n:int 0}}
+    namespace eval ::geo {
+        ::tjit::data::record Vec {x:int}
+        proc enc {v} { ::sjson::encode record $v Vec }
+    }
+}
+
+proc compact {script} {
+    set old [json::write indented]
+    json::write indented false
+    try {
+        uplevel 1 $script
+    } finally {
+        json::write indented $old
+    }
+}
+
+# the error code and message of a script
+proc err {script} {
+    catch {uplevel 1 $script} msg opts
+    list [dict get $opts -errorcode] $msg
+}
+
+# ---- encode
+
+test record_encode {fields in the order declared, with their types} -constraints tjit -body {
+    compact {
+        sjson::encode record [Item new id 7 name ana tags {a b} opts {k 1} on yes any 2] Item
+    }
+} -result {{"id":7,"name":"ana","tags":["a","b"],"opts":{"k":1},"on":true,"any":2}}
+
+test record_encode_dict {a dict of exactly the fields, in any order} -constraints tjit -body {
+    compact { sjson::encode record {y 2 x 1} Point }
+} -result {{"x":1,"y":2}}
+
+test record_encode_forms {encode dict -tpl NAME, -type NAME, and in a template} -constraints tjit -body {
+    set p [Point new x 1 y 2]
+    compact {
+        list [sjson::encode dict $p -tpl Point] [sjson::encode value $p -type Point] \
+            [sjson::encode dict [dict create p $p n 1] -tpl {p Point}] \
+            [sjson::encode list [list $p $p] -tpl Point] \
+            [sjson::encode dict [dict create ps [list $p]] -tpl {ps {list Point}}]
+    }
+} -result {{{"x":1.0,"y":2.0}} {{"x":1.0,"y":2.0}} {{"p":{"x":1.0,"y":2.0},"n":1}} {[{"x":1.0,"y":2.0},{"x":1.0,"y":2.0}]} {{"ps":[{"x":1.0,"y":2.0}]}}}
+
+test record_encode_nested {a record field is encoded with its record} -constraints tjit -body {
+    compact { sjson::encode record [Shape new at {x 1 y 2}] Shape }
+} -result {{"label":"none","at":{"x":1,"y":2},"n":0}}
+
+test record_encode_errors {} -constraints tjit -body {
+    list [err {sjson::encode record {x 1} Point}] \
+        [err {sjson::encode record {x 1 y 2 z 3} Point}] \
+        [err {sjson::encode record {x a y 2} Point}] \
+        [err {sjson::encode record {a b c} Point}] \
+        [err {sjson::encode record {x 1} Nope}]
+} -result {{{SJSON VALUE} {record ::Point: missing field "y"}} {{SJSON VALUE} {record ::Point has no field "z"}} {{SJSON VALUE} {expected a number, got "a"}} {{SJSON VALUE} {expected a record ::Point (a dict of its fields), got "a b c"}} {{SJSON TYPE} {unknown type "Nope"}}}
+
+test record_names {looked up in the namespace of the caller, then the global one} -constraints tjit -body {
+    compact {
+        list [::geo::enc {x 3}] [err {sjson::encode record {x 3} Vec}] \
+            [namespace eval ::geo { sjson::encode record {x 1 y 2} Point }]
+    }
+} -result {{{"x":3}} {{SJSON TYPE} {unknown type "Vec"}} {{"x":1,"y":2}}}
+
+test record_builtin_first {a built-in type name is never a record} -constraints tjit -body {
+    namespace eval ::bt { ::tjit::data::record int {x:int} }
+    compact { namespace eval ::bt { sjson::encode value 5 -type int } }
+} -cleanup {
+    namespace delete ::bt
+} -result 5
+
+test record_redefined {the template follows a record defined again} -constraints tjit -body {
+    record R1 {a:int}
+    set a [compact { sjson::encode record {a 1} R1 }]
+    record R1 {a:string {b:int 0}}
+    list $a [compact { sjson::encode record {a 1 b 2} R1 }]
+} -result {{{"a":1}} {{"a":"1","b":2}}}
+
+# ---- decode
+
+test record_decode {a record, its fields converted} -constraints tjit -body {
+    set p [sjson::decode {{"y": 2, "x": 1}} -tpl Point]
+    list $p [Point is $p]
+} -result {{x 1.0 y 2.0} 1}
+
+test record_decode_defaults {missing and null fields take their defaults} -constraints tjit -body {
+    sjson::decode {{"id": 1, "on": null, "tags": ["a"]}} -tpl Item
+} -result {id 1 name {} tags a opts {} on 0 any {}}
+
+test record_decode_null_string {null in a string field is the string "null"} -constraints tjit -body {
+    sjson::decode {{"id": 1, "name": null}} -tpl Item
+} -result {id 1 name null tags {} opts {} on 0 any {}}
+
+test record_decode_nested {} -constraints tjit -body {
+    list [sjson::decode {{"at": {"x": 1, "y": 2}}} -tpl Shape] \
+        [sjson::decode {[{"x": 1, "y": 2}, {"x": 3, "y": 4}]} -tpl {list Point}] \
+        [sjson::decode {{"p": {"x": 1, "y": 2}, "q": [1, 2]}} -tpl {p Point}]
+} -result {{label none at {x 1.0 y 2.0} n 0} {{x 1.0 y 2.0} {x 3.0 y 4.0}} {p {x 1.0 y 2.0} q {1 2}}}
+
+test record_decode_errors {} -constraints tjit -body {
+    list [err {sjson::decode {{"x": 1, "y": 2, "z": 3}} -tpl Point}] \
+        [err {sjson::decode {{"x": 1}} -tpl Point}] \
+        [err {sjson::decode {{"x": 1, "y": null}} -tpl Point}] \
+        [err {sjson::decode {{"x": "a", "y": 2}} -tpl Point}] \
+        [err {sjson::decode {[1, 2, 3]} -tpl Point}]
+} -result {{{SJSON VALUE} {record ::Point has no field "z"}} {{SJSON VALUE} {record ::Point: missing field "y"}} {{SJSON VALUE} {record ::Point: missing field "y"}} {{SJSON VALUE} {record ::Point: expected floating-point number but got "a"}} {{SJSON VALUE} {expected a record ::Point (a dict of its fields), got "1 2 3"}}}
+
+test record_roundtrip {decode then encode gives the same JSON} -constraints tjit -body {
+    set j {{"label":"a","at":{"x":1.5,"y":2.0},"n":3}}
+    compact { sjson::encode record [sjson::decode $j -tpl Shape] Shape }
+} -result {{"label":"a","at":{"x":1.5,"y":2.0},"n":3}}
+
+test decode_tpl_without_records {-tpl without records gives what decode gives} -body {
+    sjson::decode {{"a": [1, 2], "b": {"c": null}}} -tpl {a {list int} b {c str}}
+} -result {a {1 2} b {c null}}
+
+cleanupTests

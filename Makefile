@@ -9,10 +9,13 @@
 #   TCLSH    tcl shell used to detect paths and run tests (default: tclsh)
 #   LIBDIR   Tcl library directory (default: [info library] of TCLSH)
 #   DESTDIR  staging root for packaging (default: empty)
+#   TJIT_LIB directory of a tjit (lib/) for the record tests, instead of
+#            the installed one (make test TJIT_LIB=../tjit/lib)
 
 TCLSH   ?= tclsh
 LIBDIR  ?= $(shell echo 'puts [info library]' | $(TCLSH))
 DESTDIR ?=
+TJIT_LIB ?=
 
 PACKAGE := sjson
 VERSION := $(shell sed -n 's/^package provide sjson \([0-9.]*\).*/\1/p' sjson.tcl)
@@ -49,14 +52,14 @@ check-deps:
 	  'foreach p {json json::write} {' \
 	  '  if {[catch {package require $$p} v]} { lappend missing $$p } else { puts "ok      $$p $$v" }' \
 	  '}' \
-	  'foreach p {} {' \
+	  'foreach p {tjit} {' \
 	  '  if {[catch {package require $$p} v]} { puts "absent  $$p (optional)" } else { puts "ok      $$p $$v" }' \
 	  '}' \
 	  'if {[llength $$missing]} { puts stderr "missing required packages: $$missing"; exit 1 }' \
 	  | $(TCLSH)
 
 test:
-	$(TCLSH) tests/all.tcl
+	TJIT_LIB='$(TJIT_LIB)' $(TCLSH) tests/all.tcl
 
 install:
 	@test -n "$(LIBDIR)" || { echo "could not detect LIBDIR, set it: make install LIBDIR=..."; exit 1; }
