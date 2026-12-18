@@ -470,8 +470,8 @@ namespace eval ::sjson {
         }
       }
     }
-    if {[llength [info commands ::tjit::rec::Resolve]]} {
-      set fq [::tjit::rec::Resolve $name $Ns]
+    if {[llength [info commands ::tjit::data::recordname]]} {
+      set fq [::tjit::data::recordname $name $Ns]
       if {$fq ne ""} {
         return $fq
       }
@@ -481,7 +481,7 @@ namespace eval ::sjson {
 
   # Is fq (fully qualified) the name of a record?
   proc IsRecord {fq} {
-    expr {[llength [info commands ::tjit::rec::Resolve]] && [::tjit::rec::Resolve $fq ::] eq $fq}
+    expr {[llength [info commands ::tjit::data::recordname]] && [::tjit::data::recordname $fq] eq $fq}
   }
 
   # How to encode and decode the named type fq, a record or a deftype of a

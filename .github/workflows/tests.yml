@@ -91,14 +91,15 @@ jobs:
       - name: Build tjit
         run: make -C tjit/native TCLSH="$TCLSH"
 
-      # the record and vec tests are skipped without a tjit with NAME schema: fail
-      # here instead
+      # the record and vec tests are skipped without a tjit with NAME schema
+      # and recordname: fail here instead
       - name: Check tjit
         run: |
           printf '%s\n' \
             'set dir [file normalize tjit/lib]; source [file join $dir pkgIndex.tcl]' \
             'puts "tjit [package require tjit]"' \
             '::tjit::data::record ::P {x:int}; puts "schema [::P schema]"' \
+            'puts "recordname [::tjit::data::recordname P]"' \
             'puts "vec [::tjit::data::vec from int {1 2}]"' \
             | "$TCLSH"
 

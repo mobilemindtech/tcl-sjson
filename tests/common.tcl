@@ -1,7 +1,8 @@
 # common.tcl -- setup of the tests that use tjit (record.test, vec.test):
 # sjson, tjit, the tjit constraint and helpers. tjit comes from auto_path,
 # or from the directory of the environment variable TJIT_LIB
-# (make test TJIT_LIB=../tjit/lib); without it, or without `NAME schema`,
+# (make test TJIT_LIB=../tjit/lib); without it, or without `NAME schema`
+# and `tjit::data::recordname`,
 # the tests are skipped.
 package require tcltest
 
@@ -19,6 +20,7 @@ if {[info exists env(TJIT_LIB)] && $env(TJIT_LIB) ne ""} {
 testConstraint tjit [expr {
     ![catch {package require tjit}] &&
     [llength [info commands ::tjit::data::vec]] &&
+    [llength [info commands ::tjit::data::recordname]] &&
     ![catch {::tjit::data::record ::SchemaProbe {x:int}; ::SchemaProbe schema}]
 }]
 

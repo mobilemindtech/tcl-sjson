@@ -281,7 +281,9 @@ A record name can be used wherever a type can. It is looked up as a command
 name is: in the namespace of the caller, then in the global one. Built-in
 type names (`int`, `list`, ...) always come first.
 
-The fields' types come from the record (`NAME schema`):
+The fields' types come from the record (`NAME schema`), and record names
+are looked up with `tjit::data::recordname`; both need a tjit from
+December 2026 or later:
 
 | Field | JSON |
 |---|---|
