@@ -21,6 +21,7 @@ Encoding uses `json::write` and decoding uses `json::json2dict`, both from
 - [Templates](#templates)
 - [Named types](#named-types)
 - [Records (tjit)](#records-tjit)
+- [Vectors (tjit)](#vectors-tjit)
 - [Inference rules](#inference-rules)
 - [Indentation](#indentation)
 - [Decoding](#decoding)
@@ -32,7 +33,7 @@ Encoding uses `json::write` and decoding uses `json::json2dict`, both from
 - Tcl 8.6 or 9.0
 - tcllib (`json` and `json::write`)
 - optional: [tjit](https://github.com/mobilemindtech/tjit) (Tcl 9), for
-  [records](#records-tjit)
+  [records](#records-tjit) and [vectors](#vectors-tjit)
 
 ## Installation
 
@@ -124,6 +125,7 @@ Options must come in pairs. An unknown option is an error.
 | `json` | `raw` | the value unchanged, because it is already JSON | |
 | `dict` | | object (see [Templates](#templates)) | `{}` |
 | `list` | | array (see [Templates](#templates)) | `[]` |
+| `vec` | | numbers of a vector of tjit (see [Vectors](#vectors-tjit)) | `[]` |
 | `auto` | none, or `""` | inferred (see [Inference rules](#inference-rules)) | `""` |
 | *name of deftype* | | as its template (see [Named types](#named-types)) | |
 | *record name* | | object with the record's fields (see [Records](#records-tjit)) | |
@@ -347,6 +349,48 @@ defined again.
 A `deftype` with the name of a record is also used for the fields of that
 record in other records: after `deftype Point {record Point -keys {x X y Y}}`,
 the `pos` of a `Body` is encoded as `{"X":..,"Y":..}`.
+
+## Vectors (tjit)
+
+`{vec TYPE ?option value ...?}` is a vector of tjit
+(`::tjit::data::vec`): a C array of numbers of one element type, `TYPE`
+one of `int8`, `uint8` (`byte`), `int16`, `uint16`, `int32` (`int`),
+`uint32` (`uint`), `int64`, `float` and `double`. The value is a vector, or
+any list of numbers, converted as `vec from TYPE` does (`300` in a `uint8`
+is `44`).
+
+| Template | Vector | JSON |
+|---|---|---|
+| `{vec double}` | `1.0 2.0 3.0` | `[1.0,2.0,3.0]` |
+| `{vec double -fields {x y z}}` | `1.0 2.0 3.0` | `{"x":1.0,"y":2.0,"z":3.0}` |
+| `{vec int32 -fields {id - qty}}` | `7 0 3` | `{"id":7,"qty":3}` (`-` leaves it out) |
+| `{vec int -stride 3}` | `1 2 3 4 5 6` | `[[1,2,3],[4,5,6]]` |
+| `{vec double -stride 2 -fields {x y}}` | `1 2 3 4` | `[{"x":1.0,"y":2.0},{"x":3.0,"y":4.0}]` |
+| `{vec uint8 -as base64}` | `1 2 3` | `"AQID"` |
+
+- `-fields` alone is one object: the vector has one element per field.
+- `-stride N` is an array of `N` elements at a time; with `-fields`, there
+  are `N` fields.
+- `-as base64` is for `int8`/`uint8` vectors: their bytes as a string.
+- `-fill value`: in decode, the elements of `-` fields (default `0`).
+
+`decode -tpl` gives a vector of `TYPE` (`vec type` is `TYPE`). An object
+for `-fields` must have every named field and no other key; `null` is not a
+number.
+
+```tcl
+::sjson::deftype Vec3 {vec double -fields {x y z}}
+::sjson::encode dict $body -tpl {pos Vec3 vel Vec3}
+set body [::sjson::decode $json -tpl {pos Vec3 vel Vec3}]
+
+record Signal {name:string {samples:obj {}}}
+::sjson::deftype Signal {record Signal samples {vec float}}
+```
+
+`{vec ...}` is a vector only when its second word is an element type and
+the rest are options: as `{dict ...}` and `{list ...}`, it takes the place
+of a dict template with the single key `vec` (write `{dict {vec int}}` for
+that). Without tjit, a `vec` type is an error (`SJSON TYPE`).
 
 ## Inference rules
 

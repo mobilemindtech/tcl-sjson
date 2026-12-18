@@ -22,9 +22,13 @@ namespace eval ::sjson {
 
   # Built-in types, never names of records or of deftype
   variable Builtin {
-    "" auto dict list int integer long double float number numeric
+    "" auto dict list vec int integer long double float number numeric
     bool boolean str string booleanString null json raw
   }
+
+  # Element types of ::tjit::data::vec, and the checked vec templates
+  variable VecTypes {int8 uint8 byte int16 uint16 int32 uint32 int uint int64 float double}
+  variable VecSpecs {}
 
   # Encode a Tcl value as JSON
   #
@@ -209,6 +213,7 @@ namespace eval ::sjson {
   #   json/raw             value is already JSON
   #   dict                 object; -tpl is a dict key -> type
   #   list                 array; -tpl is the type of the elements
+  #   vec                  a vector of tjit; -tpl is {TYPE ?options?}
   #   NAME                 a record of tjit: an object with its fields
   #
   # A type in a template is a type name, or {dict tpl} / {list elemtype}
@@ -305,6 +310,9 @@ namespace eval ::sjson {
       }
       str - string - booleanString {
         return [json::write string $value]
+      }
+      vec {
+        return [EncodeVec $value $tpl]
       }
       null {
         return null
@@ -614,6 +622,9 @@ namespace eval ::sjson {
         set t [Resolve $t]
         return [lmap v $value {Decode $v $t $subtpl}]
       }
+      vec {
+        return [DecodeVec $value $tpl]
+      }
       "" - auto - int - integer - long - double - float - number - numeric -
       bool - boolean - str - string - booleanString - null - json - raw {
         return $value
@@ -622,6 +633,212 @@ namespace eval ::sjson {
         return [DecodeNamed $value [Named $type]]
       }
     }
+  }
+
+  # ---- vectors of tjit (::tjit::data::vec)
+  #
+  # {vec TYPE ?option value ...?}, TYPE an element type of vec:
+  #   (none)              an array of numbers
+  #   -fields {f ...}     one object, field f of each element; - leaves an
+  #                       element out (decode: -fill)
+  #   -stride N           an array of N-element arrays, or with -fields
+  #                       (N of them) an array of objects
+  #   -as base64          a string, the elements' bytes (int8/uint8 only)
+  #   -fill value         decode: the elements of - fields (default 0)
+
+  # The options of a vec template, checked: a dict type fields stride as fill
+  proc VecSpec {tpl} {
+    variable VecSpecs
+    variable VecTypes
+    if {[dict exists $VecSpecs $tpl]} {
+      return [dict get $VecSpecs $tpl]
+    }
+    set rest [lassign $tpl type]
+    if {$type ni $VecTypes} {
+      return -code error -errorcode {SJSON TYPE} \
+        "unknown vector element type \"$type\", expected one of: [join $VecTypes {, }]"
+    }
+    if {[llength $rest] % 2 != 0} {
+      return -code error -errorcode {SJSON TYPE} "invalid template \"vec $tpl\""
+    }
+    set s [dict create type $type fields {} stride 0 as array fill 0]
+    foreach {k v} $rest {
+      switch -- $k {
+        -fields {
+          set seen {}
+          foreach f $v {
+            if {$f ne "-" && $f in $seen} {
+              return -code error -errorcode {SJSON TYPE} "field \"$f\" twice in -fields"
+            }
+            lappend seen $f
+          }
+          if {![llength $v]} {
+            return -code error -errorcode {SJSON TYPE} "-fields needs at least one field"
+          }
+          dict set s fields $v
+        }
+        -stride {
+          if {![string is integer -strict $v] || $v < 1} {
+            return -code error -errorcode {SJSON TYPE} "invalid -stride \"$v\", expected a positive integer"
+          }
+          dict set s stride $v
+        }
+        -as {
+          if {$v ni {array base64}} {
+            return -code error -errorcode {SJSON TYPE} "invalid -as \"$v\", expected array or base64"
+          }
+          dict set s as $v
+        }
+        -fill {
+          if {![string is double -strict $v]} {
+            return -code error -errorcode {SJSON TYPE} "invalid -fill \"$v\", expected a number"
+          }
+          dict set s fill $v
+        }
+        default {
+          return -code error -errorcode {SJSON TYPE} \
+            "unknown option \"$k\", expected -fields, -stride, -as or -fill"
+        }
+      }
+    }
+    set nf [llength [dict get $s fields]]
+    if {$nf && [dict get $s stride] && $nf != [dict get $s stride]} {
+      return -code error -errorcode {SJSON TYPE} "-stride [dict get $s stride] with $nf -fields"
+    }
+    if {[dict get $s as] eq "base64" && ($type ni {int8 uint8 byte} || $nf || [dict get $s stride])} {
+      return -code error -errorcode {SJSON TYPE} \
+        "-as base64 is for int8 or uint8 vectors, without -fields or -stride"
+    }
+    dict set VecSpecs $tpl $s
+    return $s
+  }
+
+  # Error unless the vec command of tjit is there
+  proc NeedVec {} {
+    if {![llength [info commands ::tjit::data::vec]]} {
+      return -code error -level 2 -errorcode {SJSON TYPE} "the vec type needs tjit (::tjit::data::vec)"
+    }
+  }
+
+  # value as a vector of type (vec from: a list of numbers or a vector)
+  proc VecFrom {type value} {
+    try {
+      return [::tjit::data::vec from $type $value]
+    } on error {msg} {
+      return -code error -errorcode {SJSON VALUE} $msg
+    }
+  }
+
+  # The elements of a vector as JSON numbers, separated by commas
+  proc VecJson {v} {
+    set s [join $v ,]
+    # numbers have no i or n, Inf and NaN do
+    if {[regexp {[iInN]} $s]} {
+      return -code error -level 2 -errorcode {SJSON VALUE} "a vector element (Inf) cannot be represented in JSON"
+    }
+    return $s
+  }
+
+  proc EncodeVec {value tpl} {
+    NeedVec
+    set s [VecSpec $tpl]
+    set v [VecFrom [dict get $s type] $value]
+    if {[dict get $s as] eq "base64"} {
+      return [json::write string [binary encode base64 [::tjit::data::vec bytes $v]]]
+    }
+    set fields [dict get $s fields]
+    set stride [dict get $s stride]
+    set n [llength $v]
+    if {!$stride} {
+      if {![llength $fields]} {
+        return "\[[VecJson $v]\]"
+      }
+      if {$n != [llength $fields]} {
+        return -code error -errorcode {SJSON VALUE} \
+          "expected a vector of [llength $fields] elements, got $n"
+      }
+      return [VecObject $v 0 $fields]
+    }
+    if {$n % $stride != 0} {
+      return -code error -errorcode {SJSON VALUE} \
+        "expected a vector of a multiple of $stride elements, got $n"
+    }
+    set items {}
+    for {set i 0} {$i < $n} {incr i $stride} {
+      if {[llength $fields]} {
+        lappend items [VecObject $v $i $fields]
+      } else {
+        lappend items "\[[VecJson [lrange $v $i [expr {$i + $stride - 1}]]]\]"
+      }
+    }
+    return [json::write array {*}$items]
+  }
+
+  # The object of the elements of v from off, one per field
+  proc VecObject {v off fields} {
+    set pairs {}
+    set i $off
+    foreach f $fields {
+      if {$f ne "-"} {
+        lappend pairs $f [VecJson [list [lindex $v $i]]]
+      }
+      incr i
+    }
+    return [json::write object {*}$pairs]
+  }
+
+  proc DecodeVec {value tpl} {
+    NeedVec
+    set s [VecSpec $tpl]
+    set type [dict get $s type]
+    if {[dict get $s as] eq "base64"} {
+      if {[catch {binary decode base64 -strict $value} bytes]} {
+        return -code error -errorcode {SJSON VALUE} "expected base64, got \"$value\""
+      }
+      return [::tjit::data::vec frombytes $type $bytes]
+    }
+    set fields [dict get $s fields]
+    set stride [dict get $s stride]
+    if {!$stride} {
+      if {![llength $fields]} {
+        return [VecFrom $type $value]
+      }
+      return [VecFrom $type [VecRow $value $fields [dict get $s fill]]]
+    }
+    set flat {}
+    foreach item $value {
+      if {[llength $fields]} {
+        lappend flat {*}[VecRow $item $fields [dict get $s fill]]
+      } elseif {[llength $item] != $stride} {
+        return -code error -errorcode {SJSON VALUE} "expected arrays of $stride elements, got \"$item\""
+      } else {
+        lappend flat {*}$item
+      }
+    }
+    return [VecFrom $type $flat]
+  }
+
+  # The elements of an object of the fields; fill for those that are -
+  proc VecRow {obj fields fill} {
+    if {[llength $obj] % 2 != 0} {
+      return -code error -level 2 -errorcode {SJSON VALUE} "expected an object of fields [list $fields], got \"$obj\""
+    }
+    foreach k [dict keys $obj] {
+      if {$k eq "-" || $k ni $fields} {
+        return -code error -level 2 -errorcode {SJSON VALUE} "vector has no field \"$k\""
+      }
+    }
+    set row {}
+    foreach f $fields {
+      if {$f eq "-"} {
+        lappend row $fill
+      } elseif {![dict exists $obj $f] || [dict get $obj $f] eq "null"} {
+        return -code error -level 2 -errorcode {SJSON VALUE} "vector: missing field \"$f\""
+      } else {
+        lappend row [dict get $obj $f]
+      }
+    }
+    return $row
   }
 
   # Normalize -type/-tpl: a template like {dict {...}} or {list ...} given
@@ -645,11 +862,31 @@ namespace eval ::sjson {
     if {$n == 2 && [lindex $spec 0] in {dict list}} {
       return $spec
     }
+    if {[IsVecTpl $spec]} {
+      set tpl [lrange $spec 1 end]
+      VecSpec $tpl
+      return [list vec $tpl]
+    }
     if {$n % 2 == 0} {
       # a dict template: {key type key type ...}
       return [list dict $spec]
     }
     return -code error -errorcode {SJSON TYPE} "invalid template \"$spec\""
+  }
+
+  # Is a template entry {vec TYPE ?-option value ...?}? (else a dict
+  # template with a key vec)
+  proc IsVecTpl {spec} {
+    variable VecTypes
+    if {[lindex $spec 0] ne "vec" || [lindex $spec 1] ni $VecTypes || [llength $spec] % 2 != 0} {
+      return 0
+    }
+    foreach {k -} [lrange $spec 2 end] {
+      if {![string match -* $k]} {
+        return 0
+      }
+    }
+    return 1
   }
 
   # Deterministic inference from the string value

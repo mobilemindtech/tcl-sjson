@@ -1,0 +1,139 @@
+# vec.test -- vectors of tjit (::tjit::data::vec) in templates; the tests
+# need tjit (common.tcl)
+source [file join [file dirname [file normalize [info script]]] common.tcl]
+
+if {[testConstraint tjit]} {
+    namespace import ::tjit::data::vec ::tjit::data::record
+}
+
+# ---- encode
+
+test vec_encode {an array of numbers, of the element type} -constraints tjit -body {
+    set d [vec from double {1 2.5 3}]
+    compact {
+        list [sjson::encode value $d -tpl {vec double}] \
+            [sjson::encode value $d -type vec -tpl double] \
+            [sjson::encode value {1 2 3} -tpl {vec int32}] \
+            [sjson::encode value $d -tpl {vec int64}] \
+            [sjson::encode value {300 -1} -tpl {vec uint8}] \
+            [sjson::encode value {} -tpl {vec int}]
+    }
+} -result {{[1.0,2.5,3.0]} {[1.0,2.5,3.0]} {[1,2,3]} {[1,2,3]} {[44,255]} {[]}}
+
+test vec_encode_fields {-fields: one object; - leaves an element out} -constraints tjit -body {
+    compact {
+        list [sjson::encode value {1 2.5 3} -tpl {vec double -fields {x y z}}] \
+            [sjson::encode value {7 0 3} -tpl {vec int32 -fields {id - qty}}]
+    }
+} -result {{{"x":1.0,"y":2.5,"z":3.0}} {{"id":7,"qty":3}}}
+
+test vec_encode_stride {-stride: an array of arrays, or of objects with -fields} -constraints tjit -body {
+    compact {
+        list [sjson::encode value {1 2 3 4 5 6} -tpl {vec int -stride 3}] \
+            [sjson::encode value {1 2 3 4} -tpl {vec double -stride 2 -fields {x y}}] \
+            [sjson::encode value {1 2 3 4} -tpl {vec double -stride 2 -fields {x -}}] \
+            [sjson::encode value {} -tpl {vec int -stride 2}]
+    }
+} -result {{[[1,2,3],[4,5,6]]} {[{"x":1.0,"y":2.0},{"x":3.0,"y":4.0}]} {[{"x":1.0},{"x":3.0}]} {[]}}
+
+test vec_encode_base64 {} -constraints tjit -body {
+    compact {
+        list [sjson::encode value [vec from uint8 {1 2 3}] -tpl {vec uint8 -as base64}] \
+            [sjson::encode value {255 0} -tpl {vec byte -as base64}]
+    }
+} -result {{"AQID"} {"/wA="}}
+
+test vec_in_templates {in dict and list templates, deftype, and a record field} -constraints tjit -body {
+    sjson::deftype Vec3 {vec double -fields {x y z}}
+    record Body {name:string {samples:obj {}}}
+    sjson::deftype Body {record Body samples {vec float}}
+    compact {
+        list [sjson::encode dict [dict create pos {1 2 3} n 1] -tpl {pos Vec3}] \
+            [sjson::encode list {{1 2} {3}} -tpl {vec int}] \
+            [sjson::encode record [Body new name a samples {1 2}] Body]
+    }
+} -result {{{"pos":{"x":1.0,"y":2.0,"z":3.0},"n":1}} {[[1,2],[3]]} {{"name":"a","samples":[1.0,2.0]}}}
+
+test vec_dict_key {a dict template with a key vec stays one} -body {
+    compact {
+        list [sjson::encode dict {vec 1} -tpl {vec int}] \
+            [sjson::encode dict {a {vec 1}} -tpl {a {vec str}}] \
+            [sjson::encode dict {a {vec 1}} -tpl {a {dict {vec int}}}]
+    }
+} -result {{{"vec":1}} {{"a":{"vec":"1"}}} {{"a":{"vec":1}}}}
+
+test vec_encode_errors {} -constraints tjit -body {
+    list [err {sjson::encode value {1 Inf} -tpl {vec double}}] \
+        [err {sjson::encode value {1 x} -tpl {vec int}}] \
+        [err {sjson::encode value {1.5} -tpl {vec int}}] \
+        [err {sjson::encode value {1 2} -tpl {vec double -fields {x y z}}}] \
+        [err {sjson::encode value {1 2 3} -tpl {vec double -stride 2}}]
+} -result {{{SJSON VALUE} {a vector element (Inf) cannot be represented in JSON}} {{SJSON VALUE} {expected integer but got "x"}} {{SJSON VALUE} {expected integer but got "1.5"}} {{SJSON VALUE} {expected a vector of 3 elements, got 2}} {{SJSON VALUE} {expected a vector of a multiple of 2 elements, got 3}}}
+
+test vec_template_errors {} -constraints tjit -body {
+    list [err {sjson::encode value 1 -tpl {vec int -as base64}}] \
+        [err {sjson::encode value 1 -tpl {vec uint8 -as base64 -stride 2}}] \
+        [err {sjson::encode value 1 -tpl {vec int -stride 2 -fields {a}}}] \
+        [err {sjson::encode value 1 -tpl {vec int -stride 0}}] \
+        [err {sjson::encode value 1 -tpl {vec int -fields {a a}}}] \
+        [err {sjson::encode value 1 -tpl {vec int -fields {}}}] \
+        [err {sjson::encode value 1 -tpl {vec int -as hex}}] \
+        [err {sjson::encode value 1 -tpl {vec int -fill x}}] \
+        [err {sjson::encode value 1 -tpl {vec int -zz 1}}] \
+        [err {sjson::deftype Bad {vec int -stride -1}}]
+} -result {{{SJSON TYPE} {-as base64 is for int8 or uint8 vectors, without -fields or -stride}} {{SJSON TYPE} {-as base64 is for int8 or uint8 vectors, without -fields or -stride}} {{SJSON TYPE} {-stride 2 with 1 -fields}} {{SJSON TYPE} {invalid -stride "0", expected a positive integer}} {{SJSON TYPE} {field "a" twice in -fields}} {{SJSON TYPE} {-fields needs at least one field}} {{SJSON TYPE} {invalid -as "hex", expected array or base64}} {{SJSON TYPE} {invalid -fill "x", expected a number}} {{SJSON TYPE} {unknown option "-zz", expected -fields, -stride, -as or -fill}} {{SJSON TYPE} {invalid -stride "-1", expected a positive integer}}}
+
+test vec_without_tjit {} -constraints noVec -body {
+    list [err {sjson::encode value {1} -tpl {vec int}}] [err {sjson::decode {[1]} -tpl {vec int}}]
+} -result {{{SJSON TYPE} {the vec type needs tjit (::tjit::data::vec)}} {{SJSON TYPE} {the vec type needs tjit (::tjit::data::vec)}}}
+
+# ---- decode
+
+test vec_decode {a vector of the element type} -constraints tjit -body {
+    set v [sjson::decode {[1, 2, 3]} -tpl {vec int32}]
+    list $v [vec type $v] [sjson::decode {[1, 2.5]} -tpl {vec double}] \
+        [sjson::decode {[]} -tpl {vec int}]
+} -result {{1 2 3} int32 {1.0 2.5} {}}
+
+test vec_decode_fields {} -constraints tjit -body {
+    list [sjson::decode {{"z": 3, "x": 1, "y": 2}} -tpl {vec double -fields {x y z}}] \
+        [sjson::decode {{"id": 7, "qty": 3}} -tpl {vec int32 -fields {id - qty}}] \
+        [sjson::decode {{"id": 7, "qty": 3}} -tpl {vec int32 -fields {id - qty} -fill 9}]
+} -result {{1.0 2.0 3.0} {7 0 3} {7 9 3}}
+
+test vec_decode_stride {} -constraints tjit -body {
+    list [sjson::decode {[[1, 2, 3], [4, 5, 6]]} -tpl {vec int -stride 3}] \
+        [sjson::decode {[{"x": 1, "y": 2}, {"y": 4, "x": 3}]} -tpl {vec double -stride 2 -fields {x y}}] \
+        [sjson::decode {[]} -tpl {vec int -stride 2}]
+} -result {{1 2 3 4 5 6} {1.0 2.0 3.0 4.0} {}}
+
+test vec_decode_base64 {} -constraints tjit -body {
+    set v [sjson::decode {"AQID"} -tpl {vec uint8 -as base64}]
+    list $v [vec type $v]
+} -result {{1 2 3} uint8}
+
+test vec_decode_in_templates {} -constraints tjit -body {
+    sjson::deftype Vec3 {vec double -fields {x y z}}
+    record Body {name:string {samples:obj {}}}
+    sjson::deftype Body {record Body samples {vec float}}
+    list [sjson::decode {{"a": {"x": 1, "y": 2, "z": 3}, "n": 1}} -tpl {a Vec3}] \
+        [sjson::decode {[[1, 2], [3]]} -tpl {list {vec int}}] \
+        [sjson::decode {{"name": "a", "samples": [1, 2]}} -tpl Body]
+} -result {{a {1.0 2.0 3.0} n 1} {{1 2} 3} {name a samples {1.0 2.0}}}
+
+test vec_decode_errors {} -constraints tjit -body {
+    list [err {sjson::decode {[1, null]} -tpl {vec int}}] \
+        [err {sjson::decode {[[1, 2], [3]]} -tpl {vec int -stride 2}}] \
+        [err {sjson::decode {{"x": 1}} -tpl {vec double -fields {x y}}}] \
+        [err {sjson::decode {{"x": 1, "y": null}} -tpl {vec double -fields {x y}}}] \
+        [err {sjson::decode {{"x": 1, "y": 2, "w": 3}} -tpl {vec double -fields {x y}}}] \
+        [err {sjson::decode {"%%"} -tpl {vec uint8 -as base64}}]
+} -result {{{SJSON VALUE} {expected integer but got "null"}} {{SJSON VALUE} {expected arrays of 2 elements, got "3"}} {{SJSON VALUE} {vector: missing field "y"}} {{SJSON VALUE} {vector: missing field "y"}} {{SJSON VALUE} {vector has no field "w"}} {{SJSON VALUE} {expected base64, got "%%"}}}
+
+test vec_roundtrip {} -constraints tjit -body {
+    set j {[{"x":1.5,"y":2.0},{"x":3.0,"y":4.5}]}
+    set t {vec double -stride 2 -fields {x y}}
+    compact { sjson::encode value [sjson::decode $j -tpl $t] -tpl $t }
+} -result {[{"x":1.5,"y":2.0},{"x":3.0,"y":4.5}]}
+
+cleanupTests

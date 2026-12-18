@@ -9,7 +9,7 @@
 #   TCLSH    tcl shell used to detect paths and run tests (default: tclsh)
 #   LIBDIR   Tcl library directory (default: [info library] of TCLSH)
 #   DESTDIR  staging root for packaging (default: empty)
-#   TJIT_LIB directory of a tjit (lib/) for the record tests, instead of
+#   TJIT_LIB directory of a tjit (lib/) for the record and vec tests, instead of
 #            the installed one (make test TJIT_LIB=../tjit/lib)
 
 TCLSH   ?= tclsh

@@ -1,23 +1,6 @@
-# record.test -- records of tjit (::tjit::data::record) in templates. The
-# tests need tjit with `NAME schema`: on auto_path, or in the directory of
-# the environment variable TJIT_LIB (make test TJIT_LIB=../tjit/lib).
-package require tcltest
-
-namespace import ::tcltest::*
-
-source [file join [file dirname [file dirname [file normalize [info script]]]] sjson.tcl]
-
-if {[info exists env(TJIT_LIB)] && $env(TJIT_LIB) ne ""} {
-    # the packages on auto_path are known already (package require json):
-    # this index replaces the one of an installed tjit
-    set dir [file normalize $env(TJIT_LIB)]
-    source [file join $dir pkgIndex.tcl]
-    unset dir
-}
-testConstraint tjit [expr {
-    ![catch {package require tjit}] &&
-    ![catch {::tjit::data::record ::SchemaProbe {x:int}; ::SchemaProbe schema}]
-}]
+# record.test -- records of tjit (::tjit::data::record) in templates; the
+# tests need tjit (common.tcl)
+source [file join [file dirname [file normalize [info script]]] common.tcl]
 
 if {[testConstraint tjit]} {
     namespace import ::tjit::data::record
@@ -28,22 +11,6 @@ if {[testConstraint tjit]} {
         ::tjit::data::record Vec {x:int}
         proc enc {v} { ::sjson::encode record $v Vec }
     }
-}
-
-proc compact {script} {
-    set old [json::write indented]
-    json::write indented false
-    try {
-        uplevel 1 $script
-    } finally {
-        json::write indented $old
-    }
-}
-
-# the error code and message of a script
-proc err {script} {
-    catch {uplevel 1 $script} msg opts
-    list [dict get $opts -errorcode] $msg
 }
 
 # ---- encode
