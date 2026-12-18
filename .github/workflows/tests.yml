@@ -1,0 +1,108 @@
+# Runs the tests on Tcl 8.6 (without tjit: the record tests are skipped)
+# and on Tcl 9, built from source (cached), with tjit built from its
+# master branch, so the record tests run too. tcllib comes from source,
+# on TCLLIBPATH (the one of apt asks for Tcl 8).
+name: tests
+on:
+  push:
+    branches: [master]
+    paths-ignore: ['**.md']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  TCLLIB_TAG: tcllib-2-0
+jobs:
+  tcl86:
+    name: Tcl 8.6
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Tcl 8.6
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tcl8.6 > /dev/null
+
+      - name: tcllib
+        run: |
+          curl -sSL "https://github.com/tcltk/tcllib/archive/refs/tags/$TCLLIB_TAG.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "TCLLIBPATH=$RUNNER_TEMP/tcllib-$TCLLIB_TAG/modules" >> "$GITHUB_ENV"
+
+      - name: Dependencies
+        run: make check-deps TCLSH=tclsh8.6
+
+      - name: Tests
+        run: make test TCLSH=tclsh8.6
+
+  tcl9:
+    name: Tcl ${{ matrix.tcl }} + tjit
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tcl: ['9.0.4', '9.1.0']
+    env:
+      TCL_PREFIX: ${{ github.workspace }}/../tcl-${{ matrix.tcl }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: mobilemindtech/tjit
+          path: tjit
+
+      - name: Cache Tcl ${{ matrix.tcl }}
+        id: tcl-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.TCL_PREFIX }}
+          key: tcl-${{ matrix.tcl }}-${{ runner.os }}-v1
+
+      - name: Build Tcl ${{ matrix.tcl }}
+        if: steps.tcl-cache.outputs.cache-hit != 'true'
+        run: |
+          tag=core-$(echo "${{ matrix.tcl }}" | tr . -)
+          curl -sSL "https://github.com/tcltk/tcl/archive/refs/tags/$tag.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP/tcl-$tag/unix"
+          ./configure --prefix="$TCL_PREFIX" > /dev/null
+          make -j"$(nproc)" > /dev/null
+          make install > /dev/null
+
+      - name: Locate tclsh
+        run: |
+          tclsh=$(ls "$TCL_PREFIX"/bin/tclsh9.* | head -1)
+          echo "TCLSH=$tclsh" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$TCL_PREFIX/lib" >> "$GITHUB_ENV"
+          echo 'puts [info patchlevel]' | "$tclsh"
+
+      - name: tcllib
+        run: |
+          curl -sSL "https://github.com/tcltk/tcllib/archive/refs/tags/$TCLLIB_TAG.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "TCLLIBPATH=$RUNNER_TEMP/tcllib-$TCLLIB_TAG/modules" >> "$GITHUB_ENV"
+
+      - name: Cache MIR
+        uses: actions/cache@v6
+        with:
+          path: tjit/native/mir
+          key: mir-${{ hashFiles('tjit/native/Makefile') }}-${{ runner.os }}
+
+      - name: Build tjit
+        run: make -C tjit/native TCLSH="$TCLSH"
+
+      # the record tests are skipped without a tjit with NAME schema: fail
+      # here instead
+      - name: Check tjit
+        run: |
+          printf '%s\n' \
+            'set dir [file normalize tjit/lib]; source [file join $dir pkgIndex.tcl]' \
+            'puts "tjit [package require tjit]"' \
+            '::tjit::data::record ::P {x:int}; puts "schema [::P schema]"' \
+            | "$TCLSH"
+
+      - name: Dependencies
+        run: make check-deps TCLSH="$TCLSH"
+
+      - name: Tests
+        run: make test TCLSH="$TCLSH" TJIT_LIB=tjit/lib

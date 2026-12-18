@@ -1,5 +1,7 @@
 # sjson — Simple JSON for Tcl
 
+[![tests](https://github.com/mobilemindtech/tcl-sjson/actions/workflows/tests.yml/badge.svg)](https://github.com/mobilemindtech/tcl-sjson/actions/workflows/tests.yml)
+
 `sjson` converts Tcl values (dicts, lists and scalars) to JSON and back.
 
 Tcl values are strings, so a converter can't always tell whether `"1"` should
@@ -429,7 +431,8 @@ tclsh tests/all.tcl
 ```
 
 The runner works from any directory and exits with status 1 when a test
-fails. It passes tcltest options through, for example
+fails. CI runs the tests on Tcl 8.6, and on Tcl 9.0 and 9.1 with tjit
+(`.github/workflows/tests.yml`). It passes tcltest options through, for example
 `tclsh tests/all.tcl -match 'json_encode_*' -verbose bpe`.
 
 ## License
