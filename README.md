@@ -17,6 +17,7 @@ Encoding uses `json::write` and decoding uses `json::json2dict`, both from
 - [API](#api)
 - [Types](#types)
 - [Templates](#templates)
+- [Named types](#named-types)
 - [Records (tjit)](#records-tjit)
 - [Inference rules](#inference-rules)
 - [Indentation](#indentation)
@@ -81,7 +82,7 @@ set user {id 1 name {Ana Souza} zip 01234 active true}
 ## API
 
 All commands live in the `::sjson` namespace. `encode`, `encode-dict`,
-`encode-list`, `encode-value`, `encode-record` and `decode` are exported, so
+`encode-list`, `encode-value`, `encode-record`, `decode` and `deftype` are exported, so
 you can import them with `namespace import ::sjson::*`.
 
 | Command | Description |
@@ -96,6 +97,7 @@ you can import them with `namespace import ::sjson::*`.
 | `encode-record value name ?-indent bool?` | Same as `encode record` |
 | `decode json ?-tpl template?` | Decode JSON text into Tcl values; with `-tpl`, [records](#records-tjit) |
 | `json2dict json` | Same as `decode` without `-tpl` |
+| `deftype name template` | Define a [named type](#named-types) |
 | `tcl2json value ?-type t? ?-tpl t?` | Low-level encoder used by all the commands above |
 
 Options:
@@ -121,6 +123,7 @@ Options must come in pairs. An unknown option is an error.
 | `dict` | | object (see [Templates](#templates)) | `{}` |
 | `list` | | array (see [Templates](#templates)) | `[]` |
 | `auto` | none, or `""` | inferred (see [Inference rules](#inference-rules)) | `""` |
+| *name of deftype* | | as its template (see [Named types](#named-types)) | |
 | *record name* | | object with the record's fields (see [Records](#records-tjit)) | |
 
 ```tcl
@@ -225,6 +228,22 @@ set users {
 # [{"id":1,"name":"ana","admin":true},{"id":2,"name":"bob","admin":false}]
 ```
 
+## Named types
+
+`deftype` gives a template a name, which is then a type in any template:
+
+```tcl
+::sjson::deftype Vec2 {x double y double}
+
+::sjson::encode dict $shape -tpl {name str from Vec2 to Vec2}
+::sjson::encode list $points -tpl Vec2
+```
+
+A name is looked up as a command name is: in the namespace of the caller,
+then in the global one (`::geo::Vec2` from anywhere). The names inside the
+template are looked up from the namespace where `deftype` was called.
+Built-in type names can't be defined; defining a name again replaces it.
+
 ## Records (tjit)
 
 A record of [tjit](https://github.com/mobilemindtech/tjit)
@@ -280,6 +299,52 @@ does not have, or a value of the wrong type is an error (`SJSON VALUE`).
 A record defined again with other fields gives another template. The
 record tests run only with tjit: `make test TJIT_LIB=../tjit/lib` to test
 with a tjit that is not installed.
+
+### Records with options
+
+`deftype NAME {record REC ?option value ...? ?field type ...?}` gives a
+record other types for some fields, and leaves fields out:
+
+```tcl
+record User {{id:int 0} name:string {nickname:string ""} {password:string ""}
+             {tags:list {}} {cache:obj {}}}
+
+::sjson::deftype User {record User
+    -readonly  id               ;# encoded only
+    -writeonly password         ;# decoded only
+    -omitempty {nickname tags}  ;# not encoded when empty
+    -keys      {name full_name} ;# the key in JSON
+    -extra     ignore           ;# unknown keys in decode
+    cache      -                ;# never in JSON
+    tags       {list str}       ;# another type
+}
+
+::sjson::encode record [User new id 7 name ana password x] User -indent false
+# {"id":7,"full_name":"ana"}
+
+::sjson::decode {{"id": 99, "full_name": "bob", "password": "s3", "x": 1}} -tpl User
+# id 0 name bob nickname {} password s3 tags {} cache {}
+```
+
+| Option / field | Encode | Decode |
+|---|---|---|
+| `field type` | with `type` | with `type` |
+| `field -` | left out | its default; the key is unknown |
+| `-readonly fields` | encoded | ignored if present: its default |
+| `-writeonly fields` | left out | decoded |
+| `-omitempty fields` | left out when `""` (an empty string, list or dict); `*` for every field | |
+| `-keys {field key ...}` | key `key` | read from `key` |
+| `-extra error\|ignore` | | a key of no field: an error (default), or ignored |
+
+A field that decode never reads (`-` or `-readonly`) needs a default in
+the record. `deftype` checks the options against the record (unknown
+fields, a field both `-readonly` and `-writeonly`, two fields with the same
+key) and gives `SJSON TYPE` errors; they are checked again if the record is
+defined again.
+
+A `deftype` with the name of a record is also used for the fields of that
+record in other records: after `deftype Point {record Point -keys {x X y Y}}`,
+the `pos` of a `Body` is encoded as `{"X":..,"Y":..}`.
 
 ## Inference rules
 

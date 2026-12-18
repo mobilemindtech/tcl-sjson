@@ -5,7 +5,7 @@ package require json::write
 
 namespace eval ::sjson {
 
-  namespace export encode encode-dict encode-list encode-value encode-record decode
+  namespace export encode encode-dict encode-list encode-value encode-record decode deftype
 
   # JSON number syntax (no leading zeros, hex, spaces or Inf/NaN)
   variable NumberRe {^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$}
@@ -14,9 +14,17 @@ namespace eval ::sjson {
   # records in templates are looked up (as command names are)
   variable Ns ::
 
-  # Templates derived from records: fq name -> {schema fields}, fields a
-  # list of {name type subtpl hasDefault}
+  # Named types of deftype: fq name -> dict (see deftype)
+  variable Types {}
+
+  # How to encode and decode records: fq name -> {from spec} (RecordSpec)
   variable Records {}
+
+  # Built-in types, never names of records or of deftype
+  variable Builtin {
+    "" auto dict list int integer long double float number numeric
+    bool boolean str string booleanString null json raw
+  }
 
   # Encode a Tcl value as JSON
   #
@@ -62,7 +70,7 @@ namespace eval ::sjson {
     WithIndent $args {
       lassign [Opts $args] type tpl
       if {[llength $tpl] == 1} {
-        Encode $value [Record $tpl] {}
+        Encode $value [Named $tpl] {}
       } else {
         Encode $value dict $tpl
       }
@@ -101,6 +109,88 @@ namespace eval ::sjson {
       return $data
     }
     Decode $data {*}[Spec $type $tpl]
+  }
+
+  # Define a named type: a template, or a record with options
+  #
+  # <code>
+  # ::sjson::deftype Vec2 {x double y double}
+  # ::sjson::deftype User {record User -readonly id password - tags {list str}}
+  # </code>
+  #
+  # The name is a type in any template, looked up as a command name is
+  # (the namespace of the caller, then the global one), before records.
+  # {record NAME ?option value ...? ?field type ...?} is the record NAME of
+  # tjit, its fields with:
+  #
+  #   field type          another type than the one of the record
+  #   field -             not in JSON (decode: its default)
+  #   -readonly fields    only encoded (decode: ignored, its default)
+  #   -writeonly fields   only decoded
+  #   -omitempty fields   not encoded when empty; * for every field
+  #   -keys {field key}   the key of a field in JSON
+  #   -extra error|ignore a key of no field in decode (default: error)
+  #
+  # A field left out of decode needs a default in the record.
+  #
+  # @param name the type name
+  # @param tpl  the template
+  # @return the fully qualified name
+  proc deftype {name tpl} {
+    variable Ns
+    variable Types
+    variable Records
+    variable Builtin
+    Caller
+    if {$name in $Builtin} {
+      return -code error -errorcode {SJSON TYPE} "\"$name\" is a built-in type"
+    }
+    set fq [Qualify $name]
+    if {[lindex $tpl 0] eq "record" && [llength $tpl] >= 2} {
+      set rec [Resolve [lindex $tpl 1] 1]
+      if {![string match ::* $rec]} {
+        return -code error -errorcode {SJSON TYPE} "unknown record \"[lindex $tpl 1]\""
+      }
+      set rest [lrange $tpl 2 end]
+      if {[llength $rest] % 2 != 0} {
+        return -code error -errorcode {SJSON TYPE} "invalid template \"$tpl\": expected option/field and value pairs"
+      }
+      set opts {-readonly {} -writeonly {} -omitempty {} -keys {} -extra error}
+      set over {}
+      foreach {k v} $rest {
+        if {[string match -* $k]} {
+          if {![dict exists $opts $k]} {
+            return -code error -errorcode {SJSON TYPE} \
+              "unknown option \"$k\", expected -readonly, -writeonly, -omitempty, -keys or -extra"
+          }
+          dict set opts $k $v
+        } else {
+          dict set over $k $v
+        }
+      }
+      if {[dict get $opts -extra] ni {error ignore}} {
+        return -code error -errorcode {SJSON TYPE} "invalid -extra \"[dict get $opts -extra]\", expected error or ignore"
+      }
+      set def [dict create kind record rec $rec opts $opts over $over]
+    } else {
+      SpecOf $tpl
+      set def [dict create kind tpl tpl $tpl]
+    }
+    dict set def ns $Ns
+    set old [expr {[dict exists $Types $fq] ? [dict get $Types $fq] : ""}]
+    dict set Types $fq $def
+    dict unset Records $fq
+    if {[dict get $def kind] eq "record"} {
+      # check the options against the record now
+      try {
+        RecordSpec $fq
+      } on error {msg opts} {
+        if {$old eq ""} { dict unset Types $fq } else { dict set Types $fq $old }
+        dict unset Records $fq
+        return -options $opts $msg
+      }
+    }
+    return $fq
   }
 
   proc json2dict {text} {
@@ -226,39 +316,278 @@ namespace eval ::sjson {
         return [Infer $value]
       }
       default {
-        return [EncodeRecord $value [Record $type]]
+        return [EncodeNamed $value [Named $type]]
       }
     }
   }
 
-  # A record as a JSON object: its fields in the order declared, each with
-  # its type. The value may be a record or a dict of exactly its fields.
-  proc EncodeRecord {value fq} {
-    set fields [RecordFields $fq]
-    CheckRecordKeys $value $fq $fields
-    set pairs {}
-    foreach f $fields {
-      lassign $f name type subtpl
-      if {![dict exists $value $name]} {
-        return -code error -errorcode {SJSON VALUE} "record $fq: missing field \"$name\""
+  # A named type (deftype or record): the JSON of value
+  proc EncodeNamed {value fq} {
+    variable Types
+    if {[dict exists $Types $fq] && [dict get $Types $fq kind] eq "tpl"} {
+      return [InNs [dict get $Types $fq ns] {Encode $value {*}[SpecOf [dict get $Types $fq tpl]]}]
+    }
+    set spec [RecordSpec $fq]
+    set rec [dict get $spec rec]
+    CheckRecordKeys $value $rec [dict get $spec names]
+    InNs [dict get $spec ns] {
+      set pairs {}
+      foreach f [dict get $spec fields] {
+        lassign $f name key type subtpl has mode omit
+        if {$mode in {skip wo}} {
+          continue
+        }
+        if {![dict exists $value $name]} {
+          throw {SJSON VALUE} "record $rec: missing field \"$name\""
+        }
+        set v [dict get $value $name]
+        if {$omit && $v eq ""} {
+          continue
+        }
+        lappend pairs $key [Encode $v $type $subtpl]
       }
-      lappend pairs $name [Encode [dict get $value $name] $type $subtpl]
     }
     return [json::write object {*}$pairs]
   }
 
-  # Error unless value is a dict whose keys are all fields of record fq
-  proc CheckRecordKeys {value fq fields} {
-    if {[llength $value] % 2 != 0} {
-      return -code error -level 2 -errorcode {SJSON VALUE} \
-        "expected a record $fq (a dict of its fields), got \"$value\""
+  # A named type (deftype or record): decode value, a JSON object as a
+  # record. A field that is missing, or null when its type can't hold the
+  # string "null" (int, double, bool, a record), takes its default.
+  proc DecodeNamed {value fq} {
+    variable Types
+    if {[dict exists $Types $fq] && [dict get $Types $fq kind] eq "tpl"} {
+      return [InNs [dict get $Types $fq ns] {Decode $value {*}[SpecOf [dict get $Types $fq tpl]]}]
     }
-    set names [lmap f $fields {lindex $f 0}]
-    foreach k [dict keys $value] {
-      if {$k ni $names} {
-        return -code error -level 2 -errorcode {SJSON VALUE} "record $fq has no field \"$k\""
+    set spec [RecordSpec $fq]
+    set rec [dict get $spec rec]
+    if {[llength $value] % 2 != 0} {
+      return -code error -errorcode {SJSON VALUE} "expected a record $rec (a dict of its fields), got \"$value\""
+    }
+    # keys: the JSON keys read; ignored: those of readonly fields
+    set keys [dict get $spec keys]
+    if {[dict get $spec extra] eq "error"} {
+      foreach k [dict keys $value] {
+        if {![dict exists $keys $k] && $k ni [dict get $spec ignored]} {
+          return -code error -errorcode {SJSON VALUE} "record $rec has no field \"$k\""
+        }
       }
     }
+    set pairs {}
+    InNs [dict get $spec ns] {
+      foreach f [dict get $spec fields] {
+        lassign $f name key type subtpl has mode
+        if {$mode in {both wo} && [dict exists $value $key]} {
+          set v [dict get $value $key]
+          if {!($v eq "null" && $type ni {str list dict auto})} {
+            lappend pairs $name [Decode $v $type $subtpl]
+            continue
+          }
+        }
+        if {!$has} {
+          throw {SJSON VALUE} "record $rec: missing field \"$name\""
+        }
+      }
+    }
+    try {
+      return [$rec new {*}$pairs]
+    } on error {msg} {
+      return -code error -errorcode {SJSON VALUE} "record $rec: $msg"
+    }
+  }
+
+  # Error unless value is a dict whose keys are all fields of record rec
+  proc CheckRecordKeys {value rec names} {
+    if {[llength $value] % 2 != 0} {
+      return -code error -level 2 -errorcode {SJSON VALUE} \
+        "expected a record $rec (a dict of its fields), got \"$value\""
+    }
+    foreach k [dict keys $value] {
+      if {$k ni $names} {
+        return -code error -level 2 -errorcode {SJSON VALUE} "record $rec has no field \"$k\""
+      }
+    }
+  }
+
+  # Run script in the caller with the names of types looked up from ns
+  proc InNs {ns script} {
+    variable Ns
+    set old $Ns
+    set Ns $ns
+    try {
+      return [uplevel 1 $script]
+    } finally {
+      set Ns $old
+    }
+  }
+
+  # A name qualified in the current namespace of lookup
+  proc Qualify {name} {
+    variable Ns
+    if {[string match ::* $name]} {
+      return $name
+    }
+    expr {$Ns eq "::" ? "::$name" : "${Ns}::$name"}
+  }
+
+  # The named type (deftype or record) a type name means, fully qualified;
+  # an error if it is none
+  proc Named {name} {
+    set fq [Resolve $name]
+    if {![string match ::* $fq]} {
+      return -code error -errorcode {SJSON TYPE} "unknown type \"$name\""
+    }
+    return $fq
+  }
+
+  # A type name: the named type it means (fully qualified), or the name as
+  # it is. Built-in types come first, then types of deftype, then records
+  # (only records with onlyRecords), looked up as command names are: in the
+  # namespace of the caller, then the global one.
+  proc Resolve {name {onlyRecords 0}} {
+    variable Ns
+    variable Types
+    variable Builtin
+    if {$name in $Builtin} {
+      return $name
+    }
+    if {!$onlyRecords} {
+      if {[string match ::* $name]} {
+        set cands [list $name]
+      } else {
+        set cands [list [Qualify $name] ::$name]
+      }
+      foreach c $cands {
+        if {[dict exists $Types $c]} {
+          return $c
+        }
+      }
+    }
+    if {[llength [info commands ::tjit::rec::Resolve]]} {
+      set fq [::tjit::rec::Resolve $name $Ns]
+      if {$fq ne ""} {
+        return $fq
+      }
+    }
+    return $name
+  }
+
+  # Is fq (fully qualified) the name of a record?
+  proc IsRecord {fq} {
+    expr {[llength [info commands ::tjit::rec::Resolve]] && [::tjit::rec::Resolve $fq ::] eq $fq}
+  }
+
+  # How to encode and decode the named type fq, a record or a deftype of a
+  # record, from the record's schema; kept until either is defined again.
+  # A dict:
+  #   rec     the record
+  #   ns      where the names of its field types are looked up
+  #   fields  {name key type subtpl hasDefault mode omitempty} per field,
+  #           mode: both, ro (readonly), wo (writeonly) or skip (-)
+  #   names   the field names
+  #   keys    JSON key -> field, of the fields decoded
+  #   ignored the JSON keys of readonly fields
+  #   extra   error or ignore
+  proc RecordSpec {fq} {
+    variable Records
+    variable Types
+    if {[dict exists $Types $fq]} {
+      set def [dict get $Types $fq]
+    } else {
+      set def [dict create rec $fq ns :: \
+        opts {-readonly {} -writeonly {} -omitempty {} -keys {} -extra error} over {}]
+    }
+    set rec [dict get $def rec]
+    if {![IsRecord $rec]} {
+      return -code error -errorcode {SJSON TYPE} "unknown type \"$rec\""
+    }
+    # the spec is kept with what it was made from
+    set from [list [$rec schema] $def]
+    if {[dict exists $Records $fq] && [lindex [dict get $Records $fq] 0] eq $from} {
+      return [lindex [dict get $Records $fq] 1]
+    }
+    set schema [lindex $from 0]
+
+    set opts [dict get $def opts]
+    set over [dict get $def over]
+    set names [lmap f $schema {lindex $f 0}]
+    set ro [dict get $opts -readonly]
+    set wo [dict get $opts -writeonly]
+    set omit [dict get $opts -omitempty]
+    set keymap [dict get $opts -keys]
+    if {[llength $keymap] % 2 != 0} {
+      return -code error -errorcode {SJSON TYPE} "invalid -keys \"$keymap\", expected field key pairs"
+    }
+    foreach {what list} [list "" [dict keys $over] -readonly $ro -writeonly $wo \
+                             -omitempty [expr {$omit eq "*" ? {} : $omit}] -keys [dict keys $keymap]] {
+      foreach n $list {
+        if {$n ni $names} {
+          return -code error -errorcode {SJSON TYPE} \
+            "record $rec has no field \"$n\"[expr {$what eq "" ? "" : " (in $what)"}]"
+        }
+      }
+    }
+
+    set fields {}
+    set keys {}
+    set ignored {}
+    set out {}
+    foreach f $schema {
+      lassign $f name rtype
+      set has [expr {[llength $f] == 3}]
+      # a field of a record type has the record's fq name as its type
+      switch -- $rtype {
+        int     { set type int;    set subtpl {} }
+        double  { set type double; set subtpl {} }
+        bool    { set type bool;   set subtpl {} }
+        string  { set type str;    set subtpl {} }
+        list    { set type list;   set subtpl {} }
+        dict    { set type dict;   set subtpl {} }
+        obj     { set type auto;   set subtpl {} }
+        default { set type $rtype; set subtpl {} }
+      }
+      set mode both
+      if {[dict exists $over $name]} {
+        if {[dict get $over $name] eq "-"} {
+          set mode skip
+        } else {
+          lassign [SpecOf [dict get $over $name]] type subtpl
+        }
+      }
+      if {$name in $ro} {
+        if {$mode ne "both"} {
+          return -code error -errorcode {SJSON TYPE} "field \"$name\" of record $rec is ignored and -readonly"
+        }
+        set mode ro
+      }
+      if {$name in $wo} {
+        if {$mode ne "both"} {
+          return -code error -errorcode {SJSON TYPE} \
+            "field \"$name\" of record $rec is [expr {$mode eq "ro" ? "-readonly" : "ignored"}] and -writeonly"
+        }
+        set mode wo
+      }
+      if {$mode in {ro skip} && !$has} {
+        return -code error -errorcode {SJSON TYPE} \
+          "field \"$name\" of record $rec is not decoded and has no default"
+      }
+      set key [expr {[dict exists $keymap $name] ? [dict get $keymap $name] : $name}]
+      if {$mode ne "skip"} {
+        if {$key in $out} {
+          return -code error -errorcode {SJSON TYPE} "key \"$key\" of record $rec is used twice"
+        }
+        lappend out $key
+      }
+      if {$mode in {both wo}} {
+        dict set keys $key $name
+      } elseif {$mode eq "ro"} {
+        lappend ignored $key
+      }
+      lappend fields [list $name $key $type $subtpl $has $mode [expr {$omit eq "*" || $name in $omit}]]
+    }
+    set spec [dict create rec $rec ns [dict get $def ns] fields $fields names $names \
+      keys $keys ignored $ignored extra [dict get $opts -extra]]
+    dict set Records $fq [list $from $spec]
+    return $spec
   }
 
   # Decode: turn the values the template gives a record into records
@@ -290,100 +619,9 @@ namespace eval ::sjson {
         return $value
       }
       default {
-        return [DecodeRecord $value [Record $type]]
+        return [DecodeNamed $value [Named $type]]
       }
     }
-  }
-
-  # A JSON object as a record of fq. A field that is missing, or null when
-  # its type can't hold the string "null" (int, double, bool, a record),
-  # takes its default.
-  proc DecodeRecord {value fq} {
-    set fields [RecordFields $fq]
-    CheckRecordKeys $value $fq $fields
-    set pairs {}
-    foreach f $fields {
-      lassign $f name type subtpl has
-      if {[dict exists $value $name]} {
-        set v [dict get $value $name]
-        if {!($v eq "null" && $type ni {str list dict auto})} {
-          lappend pairs $name [Decode $v $type $subtpl]
-          continue
-        }
-      }
-      if {!$has} {
-        return -code error -errorcode {SJSON VALUE} "record $fq: missing field \"$name\""
-      }
-    }
-    try {
-      return [$fq new {*}$pairs]
-    } on error {msg} {
-      return -code error -errorcode {SJSON VALUE} "record $fq: $msg"
-    }
-  }
-
-  # The record a type name means, as a fully qualified name; an error if
-  # it is none
-  proc Record {name} {
-    set fq [Resolve $name]
-    if {![string match ::* $fq]} {
-      return -code error -errorcode {SJSON TYPE} "unknown type \"$name\""
-    }
-    return $fq
-  }
-
-  # A type name: the record it means (fully qualified), or the name as it
-  # is. Built-in types come first; records are looked up as command names
-  # are, in the namespace of the caller and then the global one.
-  proc Resolve {name} {
-    variable Ns
-    if {$name in {
-      "" auto dict list int integer long double float number numeric
-      bool boolean str string booleanString null json raw
-    } || ![llength [info commands ::tjit::rec::Resolve]]} {
-      return $name
-    }
-    set fq [::tjit::rec::Resolve $name $Ns]
-    if {$fq eq ""} {
-      return $name
-    }
-    return $fq
-  }
-
-  # Is fq (fully qualified) the name of a record?
-  proc IsRecord {fq} {
-    expr {[llength [info commands ::tjit::rec::Resolve]] && [::tjit::rec::Resolve $fq ::] eq $fq}
-  }
-
-  # The fields of record fq for encode/decode: {name type subtpl hasDefault}
-  # from its schema, kept until the record is defined again
-  proc RecordFields {fq} {
-    variable Records
-    if {![IsRecord $fq]} {
-      return -code error -errorcode {SJSON TYPE} "unknown type \"$fq\""
-    }
-    set schema [$fq schema]
-    if {[dict exists $Records $fq] && [lindex [dict get $Records $fq] 0] eq $schema} {
-      return [lindex [dict get $Records $fq] 1]
-    }
-    # a field of a record type has the record's fq name as its type
-    set fields {}
-    foreach f $schema {
-      lassign $f name rtype
-      switch -- $rtype {
-        int     { set t int;    set sub {} }
-        double  { set t double; set sub {} }
-        bool    { set t bool;   set sub {} }
-        string  { set t str;    set sub {} }
-        list    { set t list;   set sub {} }
-        dict    { set t dict;   set sub {} }
-        obj     { set t auto;   set sub {} }
-        default { set t $rtype; set sub {} }
-      }
-      lappend fields [list $name $t $sub [expr {[llength $f] == 3}]]
-    }
-    dict set Records $fq [list $schema $fields]
-    return $fields
   }
 
   # Normalize -type/-tpl: a template like {dict {...}} or {list ...} given

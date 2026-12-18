@@ -139,4 +139,78 @@ test decode_tpl_without_records {-tpl without records gives what decode gives} -
     sjson::decode {{"a": [1, 2], "b": {"c": null}}} -tpl {a {list int} b {c str}}
 } -result {a {1 2} b {c null}}
 
+# ---- deftype of a record
+
+if {[testConstraint tjit]} {
+    record User {{id:int 0} name:string {nickname:string ""} {password:string ""}
+                 {tags:list {}} {cache:obj {}} {created:int 0}}
+    sjson::deftype User {record User
+        -readonly  {id created}
+        -writeonly password
+        -omitempty {nickname tags}
+        -extra     ignore
+        cache      -
+        tags       {list str}
+    }
+}
+
+test deftype_record_encode {ignored, writeonly and empty fields left out} -constraints tjit -body {
+    compact {
+        list [sjson::encode record [User new id 7 name ana password x cache zz tags {1 2}] User] \
+            [sjson::encode record [User new id 7 name ana nickname al] User]
+    }
+} -result {{{"id":7,"name":"ana","tags":["1","2"],"created":0}} {{"id":7,"name":"ana","nickname":"al","created":0}}}
+
+test deftype_record_decode {readonly and ignored fields take their defaults, extra keys ignored} -constraints tjit -body {
+    sjson::decode {{"id":99,"name":"bob","password":"s3","foo":1,"created":5,"cache":"c"}} -tpl User
+} -result {id 0 name bob nickname {} password s3 tags {} cache {} created 0}
+
+test deftype_record_keys {-keys: the key of a field in JSON} -constraints tjit -body {
+    sjson::deftype PointXY {record Point -keys {x X y Y}}
+    list [compact { sjson::encode record {x 1 y 2} PointXY }] \
+        [sjson::decode {{"X": 1, "Y": 2}} -tpl PointXY] \
+        [err {sjson::decode {{"x": 1, "Y": 2}} -tpl PointXY}]
+} -result {{{"X":1,"Y":2}} {x 1.0 y 2.0} {{SJSON VALUE} {record ::Point has no field "x"}}}
+
+test deftype_record_field {a deftype of a record is used for its fields of that record} -constraints tjit -body {
+    record P3 {x:double y:double}
+    record Seg {a:P3 b:P3}
+    sjson::deftype P3 {record P3 -keys {x X y Y}}
+    list [compact { sjson::encode record {a {x 1 y 2} b {x 3 y 4}} Seg }] \
+        [sjson::decode {{"a": {"X": 1, "Y": 2}, "b": {"X": 3, "Y": 4}}} -tpl Seg]
+} -result {{{"a":{"X":1,"Y":2},"b":{"X":3,"Y":4}}} {a {x 1.0 y 2.0} b {x 3.0 y 4.0}}}
+
+test deftype_record_ns {the field types are looked up from the namespace of deftype} -constraints tjit -body {
+    namespace eval ::app {
+        ::sjson::deftype P2 {x int y str}
+        ::sjson::deftype Seg2 {record ::Seg a P2}
+    }
+    compact { sjson::encode record {a {x 1 y 2} b {x 3 y 4}} ::app::Seg2 }
+} -cleanup {
+    namespace delete ::app
+} -result {{"a":{"x":1,"y":"2"},"b":{"X":3,"Y":4}}}
+
+test deftype_record_redefined {the options are checked again when the record changes} -constraints tjit -body {
+    record R2 {{a:int 0} b:int}
+    sjson::deftype R2 {record R2 -readonly a}
+    set x [compact { sjson::encode record {a 1 b 2} R2 }]
+    record R2 {a:int b:int}
+    list $x [err {sjson::encode record {a 1 b 2} R2}]
+} -result {{{"a":1,"b":2}} {{SJSON TYPE} {field "a" of record ::R2 is not decoded and has no default}}}
+
+test deftype_record_errors {} -constraints tjit -body {
+    record R3 {{id:int 0} name:string}
+    list [err {sjson::deftype X {record R3 -readonly name}}] \
+        [err {sjson::deftype X {record R3 name -}}] \
+        [err {sjson::deftype X {record R3 zz int}}] \
+        [err {sjson::deftype X {record R3 -omitempty zz}}] \
+        [err {sjson::deftype X {record R3 -foo 1}}] \
+        [err {sjson::deftype X {record R3 -extra x}}] \
+        [err {sjson::deftype X {record Nope}}] \
+        [err {sjson::deftype X {record R3 -keys {id name}}}] \
+        [err {sjson::deftype X {record R3 -readonly id -writeonly id}}] \
+        [err {sjson::deftype X {record R3 -readonly}}] \
+        [catch {sjson::encode value 1 -type X}]
+} -result {{{SJSON TYPE} {field "name" of record ::R3 is not decoded and has no default}} {{SJSON TYPE} {field "name" of record ::R3 is not decoded and has no default}} {{SJSON TYPE} {record ::R3 has no field "zz"}} {{SJSON TYPE} {record ::R3 has no field "zz" (in -omitempty)}} {{SJSON TYPE} {unknown option "-foo", expected -readonly, -writeonly, -omitempty, -keys or -extra}} {{SJSON TYPE} {invalid -extra "x", expected error or ignore}} {{SJSON TYPE} {unknown record "Nope"}} {{SJSON TYPE} {key "name" of record ::R3 is used twice}} {{SJSON TYPE} {field "id" of record ::R3 is -readonly and -writeonly}} {{SJSON TYPE} {invalid template "record R3 -readonly": expected option/field and value pairs}} 1}
+
 cleanupTests

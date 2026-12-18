@@ -309,4 +309,43 @@ test roundtrip {} -body {
     expr {[decode [encode dict $d -tpl $tpl]] eq $d}
 } -result 1
 
+test deftype_template {a named template, in any template} -body {
+    deftype Vec2 {x double y int}
+    compact {
+        list [encode dict {x 1 y 02} -tpl Vec2] [encode list {{x 1 y 2}} -tpl Vec2] \
+            [encode dict {a {x 1 y 2} n 1} -tpl {a Vec2}] [encode value {x 1 y 2} -type Vec2]
+    }
+} -result {{{"x":1,"y":2}} {[{"x":1,"y":2}]} {{"a":{"x":1,"y":2},"n":1}} {{"x":1,"y":2}}}
+
+test deftype_names {looked up from the caller's namespace, then the global one} -body {
+    namespace eval ::dt {
+        ::sjson::deftype Id str
+        ::sjson::deftype Ref {id Id}
+    }
+    compact {
+        list [namespace eval ::dt { ::sjson::encode dict {id 1} -tpl Ref }] \
+            [encode dict {id 1} -tpl ::dt::Ref] [catch {encode value 1 -type Id}]
+    }
+} -cleanup {
+    namespace delete ::dt
+} -result {{{"id":"1"}} {{"id":"1"}} 1}
+
+test deftype_redefined {} -body {
+    deftype T1 int
+    set a [encode value 1 -type T1]
+    deftype T1 str
+    list $a [encode value 1 -type T1]
+} -result {1 {"1"}}
+
+test deftype_decode {a template without records decodes as plain decode} -body {
+    deftype T2 {a {list int}}
+    decode {{"a": [1, 2]}} -tpl T2
+} -result {a {1 2}}
+
+test deftype_errors {} -body {
+    list [catch {deftype int str} m o] $m [dict get $o -errorcode] \
+        [catch {deftype T3 {a b c}} m o] $m [dict get $o -errorcode] \
+        [catch {encode value 1 -type Nope} m o] $m [dict get $o -errorcode]
+} -result {1 {"int" is a built-in type} {SJSON TYPE} 1 {invalid template "a b c"} {SJSON TYPE} 1 {unknown type "Nope"} {SJSON TYPE}}
+
 cleanupTests
